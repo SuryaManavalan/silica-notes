@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Apple, Link2, Plus, RefreshCw } from "lucide-react";
+import { Apple, Check, Copy, KeyRound, Link2, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { createSyncToken, getSyncStatus, revokeSyncToken, type SyncStatus } from "@/app/actions/sync";
 import { Button } from "@/components/ui/button";
@@ -42,6 +42,39 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
   );
 }
 
+function CopyField({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-2 rounded-md border bg-muted/50 py-1 pr-1 pl-3">
+      <code className="min-w-0 flex-1 truncate font-mono text-xs select-all">{value}</code>
+      <Button
+        size="icon"
+        variant="ghost"
+        className="size-7 shrink-0"
+        aria-label="Copy"
+        onClick={async () => {
+          await navigator.clipboard.writeText(value);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        }}
+      >
+        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      </Button>
+    </div>
+  );
+}
+
+function DailyStep({ n }: { n: number }) {
+  return (
+    <Step n={n} title="Keep it in sync daily (optional)">
+      <p className="text-sm text-muted-foreground">
+        Shortcuts → <B>Automation</B> → <B>+</B> → <B>Time of Day</B> → <B>Daily</B> → <B>Run Immediately</B> →{" "}
+        <B>{SHORTCUT_NAME}</B>. Or tap <B>Sync now</B> whenever you like.
+      </p>
+    </Step>
+  );
+}
+
 const B = ({ children }: { children: React.ReactNode }) => (
   <span className="font-medium text-foreground">{children}</span>
 );
@@ -59,12 +92,17 @@ export function AppleSyncDialog({
   /** Set after Connect, in case the browser didn't follow the redirect into Shortcuts. */
   const [connectUrl, setConnectUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Key for a self-built shortcut, shown once. */
+  const [manualKey, setManualKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) getSyncStatus().then(setStatus, () => toast.error("Couldn’t load sync status."));
   }, [open]);
   const handleOpenChange = (next: boolean) => {
-    if (!next) setConnectUrl(null);
+    if (!next) {
+      setConnectUrl(null);
+      setManualKey(null);
+    }
     onOpenChange(next);
   };
 
@@ -85,6 +123,19 @@ export function AppleSyncDialog({
     }
   };
 
+  const makeManualKey = async () => {
+    setBusy(true);
+    try {
+      setManualKey(await createSyncToken());
+      onConnectedChange(true);
+      setStatus(await getSyncStatus());
+    } catch {
+      toast.error("Couldn’t make a key. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const disconnect = async () => {
     setBusy(true);
     try {
@@ -98,6 +149,7 @@ export function AppleSyncDialog({
   };
 
   const connected = status?.connected;
+  const endpoint = typeof window === "undefined" ? "" : `${window.location.origin}/api/import/apple-notes`;
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -129,84 +181,69 @@ export function AppleSyncDialog({
           </div>
         )}
 
-        <ol className="space-y-5">
-          <Step n={1} title="Add the shortcut">
-            {SHORTCUT_ICLOUD_URL ? (
+        {SHORTCUT_ICLOUD_URL ? (
+          <ol className="space-y-5">
+            <Step n={1} title="Add the shortcut">
               <Button variant="outline" size="sm" asChild>
                 <a href={SHORTCUT_ICLOUD_URL} target="_blank" rel="noreferrer">
                   <Plus /> Add “{SHORTCUT_NAME}”
                 </a>
               </Button>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                The shared shortcut isn’t published yet. Build <B>{SHORTCUT_NAME}</B> from the recipe below.
-              </p>
-            )}
-            {SHORTCUT_ICLOUD_URL && (
               <p className="text-xs text-muted-foreground">
                 Opens the Shortcuts app: tap <B>Add Shortcut</B>.
               </p>
-            )}
-          </Step>
-
-          <Step n={2} title={connected ? "Reconnect (if the shortcut was reinstalled)" : "Connect and sync everything"}>
-            <Button size="sm" variant={connected ? "outline" : "default"} onClick={connect} disabled={busy}>
-              <Link2 /> {connected ? "Reconnect" : "Connect & sync"}
-            </Button>
-            {connectUrl && (
+            </Step>
+            <Step n={2} title={connected ? "Reconnect (if the shortcut was reinstalled)" : "Connect and sync everything"}>
+              <Button size="sm" variant={connected ? "outline" : "default"} onClick={connect} disabled={busy}>
+                <Link2 /> {connected ? "Reconnect" : "Connect & sync"}
+              </Button>
+              {connectUrl && (
+                <p className="text-xs text-muted-foreground">
+                  Nothing happened?{" "}
+                  <a className="font-medium text-primary underline" href={connectUrl}>
+                    Open Shortcuts
+                  </a>
+                </p>
+              )}
               <p className="text-xs text-muted-foreground">
-                Nothing happened?{" "}
-                <a className="font-medium text-primary underline" href={connectUrl}>
-                  Open Shortcuts
-                </a>
+                Hands Silica’s key to the shortcut and copies over every note. Allow access to Notes and
+                silicanotes.com when asked (<B>Always Allow</B>).
               </p>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Hands Silica’s key to the shortcut and copies over every note. Allow access to Notes and
-              silicanotes.com when asked (<B>Always Allow</B>).
-            </p>
-          </Step>
-
-          <Step n={3} title="Keep it in sync daily (optional)">
-            <p className="text-sm text-muted-foreground">
-              Shortcuts → <B>Automation</B> → <B>+</B> → <B>Time of Day</B> → <B>Daily</B> →{" "}
-              <B>Run Immediately</B> → <B>{SHORTCUT_NAME}</B>. Or tap <B>Sync now</B> whenever you like.
-            </p>
-          </Step>
-        </ol>
-
-        <details className="rounded-lg border px-3 py-2 text-sm text-muted-foreground [&[open]>summary]:mb-2">
-          <summary className="cursor-pointer font-medium text-foreground">Build the shortcut yourself</summary>
-          <ol className="list-decimal space-y-1.5 pl-5 text-xs leading-relaxed">
-            <li>
-              New shortcut named <B>{SHORTCUT_NAME}</B>. In its details (ⓘ), turn on receiving <B>Text</B> input.
-            </li>
-            <li>
-              <B>If</B> Shortcut Input <B>has any value</B> → <B>Save File</B> (Shortcut Input) to{" "}
-              <B>Shortcuts/silica-key.txt</B>, <B>Ask Where to Save</B> off, <B>Overwrite If File Exists</B> on.
-              End If.
-            </li>
-            <li>
-              <B>Get File</B> from the Shortcuts folder, path <B>silica-key.txt</B>.
-            </li>
-            <li>
-              <B>Find All Notes</B> (no filters, no limit), then <B>Repeat with Each</B>.
-            </li>
-            <li>
-              Inside: <B>Dictionary</B> with Text values <B>title</B> = Name, <B>body</B> = Body,{" "}
-              <B>folder</B> = Folder, <B>created</B> = Creation Date, <B>modified</B> = Last Modified Date (tap
-              each date → Date Format <B>ISO 8601</B>, include time). End Repeat.
-            </li>
-            <li>
-              <B>Text</B> containing Repeat Results.
-            </li>
-            <li>
-              <B>Get Contents of URL</B>: <B>https://silicanotes.com/api/import/apple-notes</B>, Method POST,
-              Header <B>Authorization</B> = “Bearer ” followed by the File from step 3, Request Body <B>File</B>{" "}
-              = the Text.
-            </li>
+            </Step>
+            <DailyStep n={3} />
           </ol>
-        </details>
+        ) : (
+          <ol className="space-y-5">
+            <Step n={1} title="Get your sync key">
+              {manualKey ? (
+                <>
+                  <CopyField value={`Bearer ${manualKey}`} />
+                  <p className="text-xs text-muted-foreground">
+                    Paste this into the shortcut’s <B>Authorization</B> header. It’s shown once; making a new
+                    key stops the old one.
+                  </p>
+                </>
+              ) : (
+                <Button size="sm" variant={connected ? "outline" : "default"} onClick={makeManualKey} disabled={busy}>
+                  <KeyRound /> {connected ? "Make a new key" : "Make a key"}
+                </Button>
+              )}
+            </Step>
+            <Step n={2} title={`Build “${SHORTCUT_NAME}” in the Shortcuts app`}>
+              <p className="text-sm text-muted-foreground">
+                Five actions: <B>Find Notes</B> → <B>Repeat with Each</B> → <B>Dictionary</B> → <B>Text</B> →{" "}
+                <B>Get Contents of URL</B> (POST to this address, header <B>Authorization</B> = your key, Request
+                Body <B>File</B> = the Text).
+              </p>
+              <CopyField value={endpoint} />
+              <p className="text-xs text-muted-foreground">
+                “Can’t share notes”? Turn on iPhone Settings → Apps → Shortcuts → Advanced →{" "}
+                <B>Allow Sharing Large Amounts of Data</B>.
+              </p>
+            </Step>
+            <DailyStep n={3} />
+          </ol>
+        )}
 
         {connected && (
           <Button

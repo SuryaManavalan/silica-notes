@@ -1,47 +1,48 @@
 # The "Sync to Silica" shortcut
 
 Apple has no Notes API, so an iOS Shortcut does the sync: it reads every note with **Find Notes**
-and POSTs them to `https://silicanotes.com/api/import/apple-notes` in one request. Silica matches
-notes by their Apple creation time, so re-running it updates notes instead of duplicating them.
+and POSTs them all to `https://silicanotes.com/api/import/apple-notes` in one request. Silica
+matches notes by their Apple creation time (to the second), so re-running it updates notes instead
+of duplicating them. One-way: Apple Notes → Silica.
 
-Users never handle the sync key: Silica's **Connect & sync** button runs the shortcut with the key as
-its input (`shortcuts://x-callback-url/run-shortcut?name=Sync%20to%20Silica&input=text&text=<key>`),
-and the shortcut saves it to `iCloud Drive/Shortcuts/silica-key.txt` for later runs.
+## Build it (this is the version that's in use)
 
-## Build it (once, on an iPhone or Mac)
+In Silica: account menu → **Apple Notes…** → **Make a key**, and copy `Bearer sn_…`.
 
-Name it exactly **Sync to Silica**.
+In the Shortcuts app, a new shortcut named exactly **Sync to Silica**:
 
-1. Shortcut details (ⓘ) → turn on **Show in Share Sheet** only if you like; make sure it **receives
-   Text** input (and "If there's no input: Continue").
-2. **If** `Shortcut Input` **has any value**
-   - **Save File**: `Shortcut Input` → destination `Shortcuts`, subpath `silica-key.txt`,
-     **Ask Where to Save** off, **Overwrite If File Exists** on.
-   - **End If**
-3. **Get File** from folder `Shortcuts`, path `silica-key.txt` (Error If Not Found on).
-4. **Find All Notes**: no filters, Limit off.
-5. **Repeat with Each** item in Notes
-   - **Dictionary** with Text values:
-     | key | value |
-     | --- | --- |
-     | `title` | Repeat Item → Name |
-     | `body` | Repeat Item → Body |
-     | `folder` | Repeat Item → Folder |
-     | `created` | Repeat Item → Creation Date (tap it → Date Format **ISO 8601**, Include Time on) |
-     | `modified` | Repeat Item → Last Modified Date (same format) |
-   - **End Repeat**
-6. **Text**: `Repeat Results`
-7. **Get Contents of URL**
-   - URL `https://silicanotes.com/api/import/apple-notes`, Method **POST**
-   - Header `Authorization` = `Bearer ` followed by the **File** from step 3
-   - Request Body **File** = the **Text** from step 6
-8. (Optional) **Show Notification** "Synced to Silica".
+1. **Find Notes**: no filters, Limit off.
+2. **Repeat with Each** (item in Notes).
+3. **Dictionary**, dragged *inside* the repeat, with five Text items:
+   | key | value |
+   | --- | --- |
+   | `title` | Repeat Item → Name |
+   | `body` | Repeat Item → Body |
+   | `folder` | Repeat Item → Folder |
+   | `created` | Repeat Item → Creation Date (tap it → Date Format **ISO 8601**, Include ISO 8601 Time on) |
+   | `modified` | Repeat Item → Last Modified Date (same format) |
+4. **Text**, after End Repeat, containing **Repeat Results** (type Dictionary, get Dictionary: the defaults).
+5. **Get Contents of URL**
+   - URL `https://silicanotes.com/api/import/apple-notes`. Shortcuts pre-fills this with the Text
+     variable: tap it → **Clear Variable** first.
+   - Method **POST**; header `Authorization` = `Bearer sn_…`; Request Body **File** = the Text.
 
-The server accepts the Text as JSON objects one after another (that's how a list of dictionaries
-turns into text), a JSON array, or `{ "notes": [...] }`.
+Run it once and **Always Allow** access to Notes and silicanotes.com. If it says "Can't share
+notes", turn on iPhone **Settings → Apps → Shortcuts → Advanced → Allow Sharing Large Amounts of
+Data**.
 
-## Publish it
+Daily: Shortcuts → **Automation** → **+** → **Time of Day** → **Daily** → **Run Immediately** →
+Sync to Silica. Silica's **Sync now** runs it via
+`shortcuts://x-callback-url/run-shortcut?name=Sync%20to%20Silica&x-success=…` and returns.
 
-Share → **Copy iCloud Link**, then put the link in `SHORTCUT_ICLOUD_URL` in
-`src/components/notes/apple-sync-dialog.tsx` and deploy. The sync key is never part of the shared
-shortcut; each user's Silica hands over their own on Connect.
+The server accepts the Text as JSON objects one after another (what a list of dictionaries turns
+into), a JSON array, or `{ "notes": [...] }`.
+
+## One-tap setup for other people (not set up yet)
+
+The shortcut above has the key typed into it, so it can't be shared as is. To publish one:
+replace the header's key with a key read from a file the shortcut saves on its first run
+(`If Shortcut Input has any value → Save File to Shortcuts/silica-key.txt`; `Get File` → use it
+in the header), turn on Text input in the shortcut's details, share → **Copy iCloud Link**, and
+put the link in `SHORTCUT_ICLOUD_URL` in `src/components/notes/apple-sync-dialog.tsx`. Silica's
+**Connect & sync** button then passes each user's key as the shortcut's input.
