@@ -1,36 +1,27 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Silica Notes
 
-## Getting Started
-
-First, run the development server:
+A simple, elegant notes app in the style of Apple Notes. Next.js 16, shadcn/ui, SQLite.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev        # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+- Notes and accounts are stored in `data/silicanotes.db` (created on first run; override with `DATABASE_PATH`).
+- Auth: username + password (bcrypt), session token in an httpOnly cookie, 30-day expiry.
+- Notes autosave as you type. Blank notes are discarded when you leave them.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Semantic sort
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Type anything (a word, a sentence, a paragraph) into **Sort by meaning** and your notes are ordered
+by how close they are in meaning to it. On desktop, add a second axis to open a pannable **map**:
+each note sits at (similarity to X, similarity to Y), with each axis stretched across your notes.
 
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Model: [EmbeddingGemma 2](https://huggingface.co/onnx-community/embeddinggemma-2-ONNX), text-only, 4-bit, via
+  transformers.js in a Web Worker (`src/lib/semantic/`). Runs entirely in the browser; ~205 MB, downloaded on
+  first use and cached by the browser.
+- Requires **WebGPU** (recent Chrome, Edge, Safari). The quantized model uses an operator the WASM backend lacks.
+- Embeddings (768-d float32) are stored in SQLite next to each note, with a hash of the text they were made from,
+  so stale ones are recomputed automatically (e.g. after editing on another device).
+- Notes use the model's document prompt (`title: … | text: …`); sort axes use its query prompt
+  (`task: search result | query: …`).

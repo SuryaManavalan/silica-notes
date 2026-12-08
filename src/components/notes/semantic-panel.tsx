@@ -1,0 +1,204 @@
+"use client";
+
+import { useLayoutEffect, useRef } from "react";
+import { Map as MapIcon, Plus, Sparkles, X } from "lucide-react";
+import type { EmbedderStatus } from "@/lib/semantic/embedder";
+import { embedder } from "@/lib/semantic/embedder";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+
+export function AxisInput({
+  value,
+  onChange,
+  label,
+  placeholder,
+  autoFocus,
+  maxRows = 6,
+  className,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label?: string;
+  placeholder: string;
+  autoFocus?: boolean;
+  maxRows?: number;
+  className?: string;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "0px";
+    const line = parseFloat(getComputedStyle(el).lineHeight) || 20;
+    el.style.height = `${Math.min(el.scrollHeight, line * maxRows + 4)}px`;
+  }, [value, maxRows]);
+
+  return (
+    <div className={cn("flex items-start gap-2 px-2.5 py-2", className)}>
+      {label ? (
+        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded bg-primary/15 text-[11px] font-bold text-primary">
+          {label}
+        </span>
+      ) : (
+        <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
+      )}
+      <textarea
+        ref={ref}
+        rows={2}
+        value={value}
+        autoFocus={autoFocus}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={label ? `${label} axis` : "Sort by meaning"}
+        className="min-w-0 flex-1 resize-none bg-transparent text-sm leading-5 outline-none placeholder:text-muted-foreground"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          aria-label="Clear"
+          className="mt-0.5 rounded-full p-0.5 text-muted-foreground hover:text-foreground"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+const mb = (b: number) => `${Math.round(b / 1e6)} MB`;
+
+export function SemanticStatus({
+  status,
+  indexing,
+  pending,
+  className,
+}: {
+  status: EmbedderStatus;
+  indexing: number;
+  pending: boolean;
+  className?: string;
+}) {
+  let text: React.ReactNode;
+  let progress: number | null = null;
+  if (status.state === "loading") {
+    if (status.total > 0 && (status.progress ?? 0) < 100) {
+      progress = status.progress ?? 0;
+      text = `Downloading on-device model · ${Math.round(progress)}% of ${mb(status.total)}`;
+    } else text = "Preparing on-device model…";
+  } else if (status.state === "unsupported") {
+    text = "Semantic sort needs WebGPU. Try a recent Chrome, Edge or Safari.";
+  } else if (status.state === "error") {
+    text = (
+      <>
+        Couldn’t load the model.{" "}
+        <button className="font-medium text-primary hover:underline" onClick={() => embedder.load().catch(() => {})}>
+          Retry
+        </button>
+      </>
+    );
+  } else if (status.state === "ready") {
+    text =
+      indexing > 0
+        ? `Reading your notes… ${indexing} left`
+        : pending
+          ? "Thinking…"
+          : "Sorted by meaning · runs on your device";
+  } else return null;
+
+  return (
+    <div className={cn("space-y-1.5 text-[11px] text-muted-foreground", className)} aria-live="polite">
+      <div className="flex items-center gap-1.5">
+        {(status.state === "loading" || indexing > 0 || pending) && (
+          <span className="size-1.5 animate-pulse rounded-full bg-primary" />
+        )}
+        <span className="truncate">{text}</span>
+      </div>
+      {progress !== null && (
+        <div className="h-1 overflow-hidden rounded-full bg-primary/15">
+          <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${progress}%` }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SemanticPanel({
+  xText,
+  setXText,
+  yText,
+  setYText,
+  showY,
+  setShowY,
+  status,
+  indexing,
+  pending,
+  desktop,
+  onOpenMap,
+}: {
+  xText: string;
+  setXText: (v: string) => void;
+  yText: string;
+  setYText: (v: string) => void;
+  showY: boolean;
+  setShowY: (v: boolean) => void;
+  status: EmbedderStatus;
+  indexing: number;
+  pending: boolean;
+  desktop: boolean;
+  onOpenMap: () => void;
+}) {
+  const twoAxes = desktop && showY;
+  return (
+    <div className="space-y-2">
+      <div className="overflow-hidden rounded-lg bg-muted ring-primary/40 transition-shadow focus-within:ring-2">
+        <AxisInput
+          value={xText}
+          onChange={setXText}
+          label={twoAxes ? "X" : undefined}
+          placeholder="Sort by meaning: a word, a sentence, a paragraph…"
+        />
+        {twoAxes && (
+          <AxisInput
+            value={yText}
+            onChange={setYText}
+            label="Y"
+            autoFocus
+            placeholder="Second axis…"
+            className="border-t border-background/70"
+          />
+        )}
+      </div>
+      {(xText.trim() || ["loading", "error", "unsupported"].includes(status.state)) && (
+        <SemanticStatus status={status} indexing={indexing} pending={pending} className="px-1" />
+      )}
+      {desktop && xText.trim() && (
+        <div className="flex items-center gap-1">
+          {twoAxes ? (
+            <>
+              <Button size="xs" onClick={onOpenMap} disabled={!yText.trim()}>
+                <MapIcon />
+                Open map
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  setShowY(false);
+                  setYText("");
+                }}
+              >
+                Remove axis
+              </Button>
+            </>
+          ) : (
+            <Button size="xs" variant="ghost" className="text-primary hover:text-primary" onClick={() => setShowY(true)}>
+              <Plus />
+              Add a second axis for a map
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
