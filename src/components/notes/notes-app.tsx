@@ -11,7 +11,11 @@ import {
 } from "react";
 import {
   Apple,
+  Check,
   ChevronLeft,
+  Folder,
+  FolderInput,
+  FolderPlus,
   FlaskConical,
   LogOut,
   Pin,
@@ -27,7 +31,16 @@ import { toast } from "sonner";
 import type { Note } from "@/lib/db";
 import { cn } from "@/lib/utils";
 import { logout } from "@/app/actions/auth";
-import { deleteNote, resetSandbox, saveNote } from "@/app/actions/notes";
+import {
+  createFolder,
+  deleteFolder,
+  deleteNote,
+  moveNote,
+  renameFolder,
+  resetSandbox,
+  saveNote,
+} from "@/app/actions/notes";
+import { DEFAULT_FOLDER, folderKey, folderSummary, sameFolder } from "@/lib/folders";
 import { fetchNotes } from "@/app/actions/sync";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -55,7 +68,8 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { Logo } from "@/components/logo";
 import { useAxisVector, useSemanticIndex } from "@/lib/semantic/use-semantic";
 import { projectNotes, rankNotes } from "@/lib/semantic/rank";
-import { NoteList } from "./note-list";
+import { NoteList, type NoteActions } from "./note-list";
+import { DeleteFolderDialog, FolderList, FolderNameDialog } from "./folder-list";
 import { SemanticPanel, type SemanticProblem } from "./semantic-panel";
 import { ALL_NOTES, folderOptions, scopeFilter, type Scope } from "./scope";
 import { SemanticMap } from "./semantic-map";
@@ -115,6 +129,7 @@ export function NotesApp({
   initialNotes,
   sandbox = false,
   appleConnected = false,
+  initialFolders = [],
 }: {
   username: string;
   initialNotes: Note[];
@@ -122,16 +137,37 @@ export function NotesApp({
   sandbox?: boolean;
   /** The user has an Apple Notes sync key. */
   appleConnected?: boolean;
+  /** Folders created in Silica (notes' folders are folders too). */
+  initialFolders?: string[];
 }) {
   const hydrated = useHydrated();
   const [notes, setNotes] = useState(initialNotes);
+
+  // ── Folders ──────────────────────────────────────────────────
+  const [createdFolders, setCreatedFolders] = useState(initialFolders);
+  /** Folder being viewed; null = All Notes. */
+  const [currentFolder, setCurrentFolder] = useState<string | null>(null);
+  /** Phones and tablets: the folder list replaces the note list (desktop has a Folders column). */
+  const [showFolders, setShowFolders] = useState(false);
+  const [folderDialog, setFolderDialog] = useState<
+    { mode: "new"; moveNoteId?: string } | { mode: "rename"; folder: string } | null
+  >(null);
+  const [deletingFolder, setDeletingFolder] = useState<string | null>(null);
+  const folderInfos = useMemo(() => folderSummary(notes, createdFolders), [notes, createdFolders]);
+  const folderNames = useMemo(() => folderInfos.map((f) => f.name), [folderInfos]);
+  const visible = useMemo(
+    () => (currentFolder === null ? notes : notes.filter((n) => sameFolder(folderKey(n), currentFolder))),
+    [notes, currentFolder],
+  );
+  const listTitle = currentFolder ?? (folderNames.length > 1 ? "All Notes" : "Notes");
   const desktop = useIsDesktop();
   // `undefined` = nothing chosen yet: desktop opens the newest note (like Apple Notes), mobile shows the list.
   const [chosenId, setSelectedId] = useState<string | null | undefined>(undefined);
-  const selectedId = chosenId === undefined ? (desktop ? (newest(notes)?.id ?? null) : null) : chosenId;
+  const selectedId = chosenId === undefined ? (desktop ? (newest(visible)?.id ?? null) : null) : chosenId;
   const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  /** Note waiting for delete confirmation. */
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [syncOpen, setSyncOpen] = useState(false);
@@ -158,9 +194,9 @@ export function NotesApp({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return notes;
-    return notes.filter((n) => `${n.title}\n${n.body}`.toLowerCase().includes(q));
-  }, [notes, query]);
+    if (!q) return visible;
+    return visible.filter((n) => `${n.title}\n${n.body}`.toLowerCase().includes(q));
+  }, [visible, query]);
 
   // ── Semantic sort ────────────────────────────────────────────
   /** Which notes semantic sort and the map work on (and which get read): a time window and folders. */
@@ -187,7 +223,7 @@ export function NotesApp({
   const { vectors, version } = semantic;
   const problemFor = (axes: (typeof xAxis)[]): SemanticProblem => {
     const bad = axes.find((a) => a.error);
-    if (bad) return { text: `Couldn’t work out that sort (${bad.error}).`, retry: bad.retry };
+    if (bad) return { text: `Your device’s GPU hit a snag reading the axis (${bad.error}).`, retry: bad.retry };
     if (semantic.indexError)
       return { text: `Stopped reading notes (${semantic.indexError}).`, retry: semantic.retryIndex };
     return null;
@@ -260,7 +296,7 @@ export function NotesApp({
     setSaving(true);
     inflight.current.add(id);
     try {
-      await saveNote(id, { title: note.title, body: note.body, pinned: note.pinned }, sandbox);
+      await saveNote(id, { title: note.title, body: note.body, pinned: note.pinned, folder: note.folder }, sandbox);
     } catch {
       toast.error("Couldn’t save your note. Check your connection.");
     } finally {
@@ -325,9 +361,11 @@ export function NotesApp({
       createdAt: now,
       updatedAt: now,
       source: null,
-      folder: null,
+      // New notes go in the folder being viewed.
+      folder: currentFolder && !sameFolder(currentFolder, DEFAULT_FOLDER) ? currentFolder : null,
     };
     setNotes((ns) => [note, ...ns]);
+    setShowFolders(false);
     setSelectedId(note.id);
     setJustCreatedId(note.id);
   };
@@ -340,29 +378,37 @@ export function NotesApp({
     if (selectedId) editNote(selectedId, patch);
   };
 
-  const togglePin = async () => {
-    if (!selected) return;
-    const pinned = !selected.pinned;
-    setNotes((ns) => ns.map((n) => (n.id === selected.id ? { ...n, pinned } : n)));
-    if (isEmpty(selected)) return; // saved along with its first content
-    clearTimeout(timers.current.get(selected.id));
-    timers.current.delete(selected.id);
+  const togglePin = async (id = selectedId) => {
+    const note = latest.current.find((n) => n.id === id);
+    if (!note) return;
+    const pinned = !note.pinned;
+    setNotes((ns) => ns.map((n) => (n.id === note.id ? { ...n, pinned } : n)));
+    if (isEmpty(note)) return; // saved along with its first content
+    clearTimeout(timers.current.get(note.id));
+    timers.current.delete(note.id);
     try {
-      await saveNote(selected.id, { title: selected.title, body: selected.body, pinned }, sandbox);
+      await saveNote(note.id, { title: note.title, body: note.body, pinned }, sandbox);
     } catch {
       toast.error("Couldn’t update the note.");
     }
   };
 
-  const handleDelete = async () => {
-    if (!selected) return;
-    const id = selected.id;
+  /** Blank notes go straight away; anything else asks first. */
+  const requestDelete = (id: string) => {
+    const note = latest.current.find((n) => n.id === id);
+    if (!note) return;
+    if (isEmpty(note)) void handleDelete(id);
+    else setConfirmDeleteId(id);
+  };
+
+  const handleDelete = async (id = confirmDeleteId) => {
+    if (!id) return;
     clearTimeout(timers.current.get(id));
     timers.current.delete(id);
 
     setNotes((ns) => ns.filter((n) => n.id !== id));
-    setSelectedId(undefined);
-    setConfirmDelete(false);
+    if (id === selectedId) setSelectedId(undefined);
+    setConfirmDeleteId(null);
     try {
       await deleteNote(id);
       toast.success("Note deleted");
@@ -371,8 +417,100 @@ export function NotesApp({
     }
   };
 
+  // ── Folder actions ───────────────────────────────────────────
+  const openFolder = (folder: string | null) => {
+    leave(selectedId);
+    setCurrentFolder(folder);
+    setShowFolders(false);
+    setJustCreatedId(null);
+    setSelectedId(undefined);
+  };
+
+  const moveTo = async (id: string, folder: string) => {
+    const note = latest.current.find((n) => n.id === id);
+    if (!note || sameFolder(folderKey(note), folder)) return;
+    const stored = sameFolder(folder, DEFAULT_FOLDER) ? null : folder;
+    setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, folder: stored } : n)));
+    if (isEmpty(note) && !timers.current.has(id)) return; // not saved yet: its first save carries the folder
+    try {
+      await moveNote(id, folder);
+      toast.success(`Moved to ${folder}`);
+    } catch {
+      toast.error("Couldn’t move the note.");
+    }
+  };
+
+  const addFolder = async (name: string, moveNoteId?: string) => {
+    setFolderDialog(null);
+    setCreatedFolders((fs) => (fs.some((f) => sameFolder(f, name)) ? fs : [...fs, name]));
+    try {
+      await createFolder(name);
+      if (moveNoteId) await moveTo(moveNoteId, name);
+      else toast.success(`Folder “${name}” created`);
+    } catch {
+      toast.error("Couldn’t create the folder.");
+    }
+  };
+
+  const renameFolderTo = async (from: string, to: string) => {
+    setFolderDialog(null);
+    setCreatedFolders((fs) => [...fs.filter((f) => !sameFolder(f, from)), to]);
+    setNotes((ns) => ns.map((n) => (n.folder && sameFolder(n.folder, from) ? { ...n, folder: to } : n)));
+    if (currentFolder && sameFolder(currentFolder, from)) setCurrentFolder(to);
+    try {
+      await renameFolder(from, to);
+    } catch {
+      toast.error("Couldn’t rename the folder.");
+    }
+  };
+
+  const removeFolder = async (name: string) => {
+    setDeletingFolder(null);
+    setCreatedFolders((fs) => fs.filter((f) => !sameFolder(f, name)));
+    setNotes((ns) => ns.map((n) => (n.folder && sameFolder(n.folder, name) ? { ...n, folder: null } : n)));
+    if (currentFolder && sameFolder(currentFolder, name)) setCurrentFolder(null);
+    try {
+      await deleteFolder(name);
+      toast.success(`Folder “${name}” deleted`);
+    } catch {
+      toast.error("Couldn’t delete the folder.");
+    }
+  };
+
+  const noteActions: NoteActions = {
+    folders: folderNames,
+    onPin: (id) => void togglePin(id),
+    onMove: (id, f) => void moveTo(id, f),
+    onMoveToNewFolder: (id) => setFolderDialog({ mode: "new", moveNoteId: id }),
+    onDelete: requestDelete,
+    showFolder: currentFolder === null && folderNames.length > 1,
+  };
+
+  const folderList = (
+    <FolderList
+      folders={folderInfos}
+      total={notes.length}
+      current={currentFolder}
+      onSelect={openFolder}
+      onNew={() => setFolderDialog({ mode: "new" })}
+      onRename={(folder) => setFolderDialog({ mode: "rename", folder })}
+      onDelete={setDeletingFolder}
+      onDropNote={(id, f) => void moveTo(id, f)}
+    />
+  );
+
   return (
     <div className="flex h-dvh overflow-hidden bg-background">
+      {/* ── Folders (desktop column) ───────────────────────────── */}
+      {hydrated && (
+        <nav className="hidden w-56 shrink-0 flex-col border-r bg-sidebar lg:flex" aria-label="Folders">
+          <h2 className="px-5 pt-[max(env(safe-area-inset-top),1.1rem)] pb-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            Folders
+          </h2>
+          {folderList}
+        </nav>
+      )}
+
       {/* ── Notes list ─────────────────────────────────────────── */}
       <aside
         className={cn(
@@ -400,10 +538,42 @@ export function NotesApp({
             </Link>
           </div>
         )}
-        <header className="flex items-center gap-1 px-4 pt-[max(env(safe-area-inset-top),0.75rem)] pb-1">
-          <div className="flex items-center gap-2">
-            <Logo className="h-7 text-primary" strokeWidth={2} />
-            <h1 className="text-2xl font-bold tracking-tight">Notes</h1>
+        {!showFolders && hydrated && (
+          <div className="-mb-1 px-2 pt-[max(env(safe-area-inset-top),0.25rem)] lg:hidden">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="gap-0.5 px-1.5 text-[15px] text-primary hover:text-primary"
+              onClick={() => {
+                leave(selectedId);
+                setShowFolders(true);
+              }}
+            >
+              <ChevronLeft className="size-5" />
+              Folders
+            </Button>
+          </div>
+        )}
+        <header
+          className={cn(
+            "flex items-center gap-1 px-4 pb-1",
+            !showFolders && hydrated
+              ? "pt-1 lg:pt-[max(env(safe-area-inset-top),0.75rem)]"
+              : "pt-[max(env(safe-area-inset-top),0.75rem)]",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Logo className="h-7 shrink-0 text-primary" strokeWidth={2} />
+            <h1 className="truncate text-2xl font-bold tracking-tight">
+              {showFolders ? (
+                <>
+                  <span className="lg:hidden">Folders</span>
+                  <span className="hidden lg:inline">{listTitle}</span>
+                </>
+              ) : (
+                listTitle
+              )}
+            </h1>
           </div>
           <div className="ml-auto flex items-center">
             <ThemeToggle />
@@ -450,6 +620,9 @@ export function NotesApp({
           </div>
         </header>
 
+        {showFolders && <div className="flex min-h-0 flex-1 flex-col pt-2 lg:hidden">{folderList}</div>}
+
+        <div className={cn("flex min-h-0 flex-1 flex-col", showFolders && "hidden lg:flex")}>
         <div className="px-4 pt-2 pb-2">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -504,6 +677,7 @@ export function NotesApp({
               ranked={ranked}
               farthest={farthest}
               onToggleOrder={() => setFarthest((f) => !f)}
+              actions={noteActions}
               selectedId={selectedId}
               onSelect={select}
               query={query}
@@ -512,8 +686,9 @@ export function NotesApp({
         </ScrollArea>
 
         <footer className="border-t px-4 py-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] text-center text-xs text-muted-foreground">
-          {notes.length === 1 ? "1 Note" : `${notes.length} Notes`}
+          {visible.length === 1 ? "1 Note" : `${visible.length} Notes`}
         </footer>
+        </div>
       </aside>
 
       {/* ── Editor ────────────────────────────────────────────── */}
@@ -538,12 +713,38 @@ export function NotesApp({
           </span>
           {selected && (
             <div className="ml-auto flex items-center">
-              <IconButton label={selected.pinned ? "Unpin note" : "Pin note"} onClick={togglePin}>
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon" aria-label="Move to folder" className="text-muted-foreground hover:text-foreground">
+                        <FolderInput />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>Move to folder</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent align="end" className="max-h-80 w-52 overflow-y-auto">
+                  <DropdownMenuLabel>Move to</DropdownMenuLabel>
+                  {folderNames.map((f) => (
+                    <DropdownMenuItem key={f} onSelect={() => void moveTo(selected.id, f)}>
+                      {sameFolder(folderKey(selected), f) ? <Check /> : <Folder />}
+                      <span className="truncate">{f}</span>
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setFolderDialog({ mode: "new", moveNoteId: selected.id })}>
+                    <FolderPlus />
+                    New Folder…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <IconButton label={selected.pinned ? "Unpin note" : "Pin note"} onClick={() => void togglePin()}>
                 {selected.pinned ? <PinOff /> : <Pin />}
               </IconButton>
               <IconButton
                 label="Delete note"
-                onClick={() => (isEmpty(selected) ? handleDelete() : setConfirmDelete(true))}
+                onClick={() => requestDelete(selected.id)}
               >
                 <Trash2 />
               </IconButton>
@@ -622,22 +823,42 @@ export function NotesApp({
         <AppleSyncDialog open={syncOpen} onOpenChange={setSyncOpen} onConnectedChange={setConnected} />
       )}
 
-      <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+      <AlertDialog open={!!confirmDeleteId} onOpenChange={(o) => !o && setConfirmDeleteId(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this note?</AlertDialogTitle>
             <AlertDialogDescription>
-              “{selected ? noteTitle(selected) : ""}” will be permanently deleted.
+              “{noteTitle(notes.find((n) => n.id === confirmDeleteId) ?? { title: "", body: "" })}” will be permanently
+              deleted.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction variant="destructive" onClick={handleDelete}>
+            <AlertDialogAction variant="destructive" onClick={() => void handleDelete()}>
               Delete
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <FolderNameDialog
+        open={!!folderDialog}
+        title={folderDialog?.mode === "rename" ? "Rename folder" : "New folder"}
+        action={folderDialog?.mode === "rename" ? "Rename" : "Create"}
+        initial={folderDialog?.mode === "rename" ? folderDialog.folder : ""}
+        existing={folderNames}
+        onOpenChange={(o) => !o && setFolderDialog(null)}
+        onSubmit={(name) => {
+          if (folderDialog?.mode === "rename") void renameFolderTo(folderDialog.folder, name);
+          else void addFolder(name, folderDialog?.moveNoteId);
+        }}
+      />
+      <DeleteFolderDialog
+        folder={deletingFolder}
+        count={deletingFolder ? notes.filter((n) => n.folder && sameFolder(n.folder, deletingFolder)).length : 0}
+        onOpenChange={(o) => !o && setDeletingFolder(null)}
+        onConfirm={() => deletingFolder && void removeFolder(deletingFolder)}
+      />
     </div>
   );
 }

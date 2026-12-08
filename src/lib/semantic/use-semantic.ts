@@ -167,7 +167,40 @@ export function useSemanticIndex(notes: Note[]) {
 
 const queryCache = new Map<string, Float32Array>();
 
-/** Embeds a sort-axis input (debounced). Keeps the previous vector while a new one computes. */
+/** Axis text is read in pieces of about this size, so any length fits in a phone's GPU memory. */
+const AXIS_CHUNK = 1500;
+const AXIS_ATTEMPTS = 3;
+
+/** Splits long text at sentence or line ends into pieces of at most AXIS_CHUNK characters. */
+function chunkText(text: string): string[] {
+  if (text.length <= AXIS_CHUNK) return [text];
+  const out: string[] = [];
+  let cur = "";
+  for (const part of text.split(/(?<=[.!?;:\n])\s+/)) {
+    for (let i = 0; i < part.length; i += AXIS_CHUNK) {
+      const piece = part.slice(i, i + AXIS_CHUNK);
+      if (cur && cur.length + 1 + piece.length > AXIS_CHUNK) {
+        out.push(cur);
+        cur = piece;
+      } else cur = cur ? `${cur} ${piece}` : piece;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Any text → one direction in meaning-space: long text is the length-weighted blend of its pieces. */
+async function embedAxis(text: string): Promise<Float32Array> {
+  const parts = chunkText(text);
+  if (parts.length === 1) return (await embedder.embed([queryText(text)]))[0];
+  const vecs = await embedder.embed(parts.map(queryText));
+  const sum = new Float32Array(vecs[0].length);
+  vecs.forEach((v, i) => v.forEach((x, j) => (sum[j] += x * parts[i].length)));
+  const norm = Math.hypot(...sum) || 1;
+  return sum.map((x) => x / norm);
+}
+
+/** Embeds a sort-axis input (debounced, retried). Keeps the previous vector while a new one computes. */
 export function useAxisVector(text: string, active: boolean) {
   const key = text.trim();
   // Re-run when the model becomes ready (e.g. after "Try again" following a crash).
@@ -182,16 +215,26 @@ export function useAxisVector(text: string, active: boolean) {
     const cached = queryCache.get(key);
     const t = setTimeout(
       async () => {
-        try {
-          const vec = cached ?? (await embedder.embed([queryText(key)]))[0];
-          queryCache.set(key, vec);
-          if (!cancelled) {
-            setResult({ key, vec });
-            setError(null);
+        // A failure here is the device (usually GPU memory on phones), never the text: retry quietly.
+        for (let i = 1; ; i++) {
+          try {
+            const vec = cached ?? (await embedAxis(key));
+            queryCache.set(key, vec);
+            if (!cancelled) {
+              setResult({ key, vec });
+              setError(null);
+            }
+            return;
+          } catch (err) {
+            console.warn(`[semantic] couldn't embed the sort text (attempt ${i})`, err);
+            if (cancelled) return;
+            if (i >= AXIS_ATTEMPTS) {
+              setError(errorText(err));
+              return;
+            }
+            await new Promise((r) => setTimeout(r, 800 * i));
+            if (cancelled) return;
           }
-        } catch (err) {
-          console.warn("[semantic] couldn't embed the sort text", err);
-          if (!cancelled) setError(errorText(err));
         }
       },
       cached ? 0 : QUERY_DELAY,

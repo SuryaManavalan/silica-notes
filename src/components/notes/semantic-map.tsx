@@ -368,7 +368,7 @@ export function SemanticMap({
               {!ready
                 ? "Describe both axes to place your notes."
                 : axesError
-                  ? "Couldn’t work out what the axes mean. Try editing them."
+                  ? "Your device’s GPU hit a snag reading the axes. Tap Retry at the top right."
                   : loadError
                     ? "Couldn’t load your notes’ saved meanings. Close the map and retry."
                     : !axesReady

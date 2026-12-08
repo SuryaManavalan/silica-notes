@@ -51,6 +51,21 @@ function migrate(db: Database.Database) {
   if (!cols.has("source")) db.exec("ALTER TABLE notes ADD COLUMN source TEXT");
   if (!cols.has("source_key")) db.exec("ALTER TABLE notes ADD COLUMN source_key TEXT");
   if (!cols.has("folder")) db.exec("ALTER TABLE notes ADD COLUMN folder TEXT");
+  // The folder the source app last reported, so a sync only moves a note when it moved there
+  // (and doesn't undo a move made in Silica).
+  if (!cols.has("source_folder")) {
+    db.exec("ALTER TABLE notes ADD COLUMN source_folder TEXT");
+    db.exec("UPDATE notes SET source_folder = folder WHERE source IS NOT NULL");
+  }
+  // Folders made in Silica (they exist even while empty). Notes' folders are also folders.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS folders (
+      user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name       TEXT NOT NULL COLLATE NOCASE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, name)
+    );
+  `);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS notes_source_key ON notes(user_id, source, source_key)
       WHERE source IS NOT NULL;
@@ -128,4 +143,10 @@ export function seedSandbox(userId: number, { reset = false } = {}) {
       insert.run(crypto.randomUUID(), userId, title, body, pinned ? 1 : 0, now - age - 86_400_000, now - age);
     }
   })();
+}
+
+export function listFolders(userId: number): string[] {
+  return (db.prepare("SELECT name FROM folders WHERE user_id = ? ORDER BY name").all(userId) as { name: string }[]).map(
+    (r) => r.name,
+  );
 }

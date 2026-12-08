@@ -1,5 +1,5 @@
 import { requireUser } from "@/lib/auth";
-import { db, listNotes, seedSandbox } from "@/lib/db";
+import { db, listFolders, listNotes, seedSandbox } from "@/lib/db";
 import { NotesApp } from "@/components/notes/notes-app";
 
 export default async function Home({ searchParams }: PageProps<"/">) {
@@ -17,6 +17,7 @@ export default async function Home({ searchParams }: PageProps<"/">) {
       initialNotes={notes}
       sandbox={sandbox}
       appleConnected={appleConnected}
+      initialFolders={listFolders(user.id)}
     />
   );
 }
