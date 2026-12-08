@@ -15,7 +15,8 @@ const W = 1600;
 const H = 1000;
 const PAD = 110;
 const MIN_K = 0.15;
-const MAX_K = 4;
+// Cards stay a fixed size on screen, so deep zoom is useful for pulling apart tight clusters.
+const MAX_K = 24;
 
 type View = { tx: number; ty: number; k: number };
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -31,6 +32,7 @@ export function SemanticMap({
   status,
   indexing,
   pending,
+  activeId,
   onOpen,
   onClose,
 }: {
@@ -44,6 +46,8 @@ export function SemanticMap({
   status: EmbedderStatus;
   indexing: number;
   pending: boolean;
+  /** Note open in the modal; Escape belongs to the modal while it's open. */
+  activeId: string | null;
   onOpen: (id: string) => void;
   onClose: () => void;
 }) {
@@ -74,28 +78,73 @@ export function SemanticMap({
   // Escape closes the map.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !activeId) onClose();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    // Capture phase on window runs before the modal's own Escape handler, so we still see it as open.
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [onClose, activeId]);
 
-  // Wheel / pinch zooms around the cursor (non-passive so the page doesn't scroll).
+  /*
+   * Wheel input:
+   * - pinch (browsers report it as wheel + ctrlKey) or Ctrl/⌘ + scroll → zoom around the cursor
+   * - trackpad two-finger scroll → pan
+   * - mouse wheel → zoom (mice have no other way to zoom)
+   * Trackpads send small, fractional or horizontal deltas; once we see one, treat the device as a
+   * trackpad for the rest of the gesture so fast swipes with big deltas still pan.
+   */
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
+    let trackpadUntil = 0;
+    const zoomAt = (clientX: number, clientY: number, factor: number) => {
       const r = el.getBoundingClientRect();
-      const mx = e.clientX - r.left,
-        my = e.clientY - r.top;
+      const mx = clientX - r.left,
+        my = clientY - r.top;
       setView((v) => {
-        const k = clamp(v.k * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)), MIN_K, MAX_K);
+        const k = clamp(v.k * factor, MIN_K, MAX_K);
         return { k, tx: mx - (mx - v.tx) * (k / v.k), ty: my - (my - v.ty) * (k / v.k) };
       });
     };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault(); // non-passive, so the page itself never scrolls
+      const line = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1;
+      const dx = e.deltaX * line,
+        dy = e.deltaY * line;
+      if (e.ctrlKey || e.metaKey) return zoomAt(e.clientX, e.clientY, Math.exp(-dy * 0.01));
+
+      const now = performance.now();
+      const trackpadLike =
+        e.deltaMode === 0 && (dx !== 0 || !Number.isInteger(dy) || Math.abs(dy) < 50);
+      if (trackpadLike) trackpadUntil = now + 400;
+      if (now < trackpadUntil) {
+        trackpadUntil = now + 400; // keep the gesture going through its momentum tail
+        setView((v) => ({ ...v, tx: v.tx - dx, ty: v.ty - dy }));
+      } else {
+        zoomAt(e.clientX, e.clientY, Math.exp(-dy * 0.0015));
+      }
+    };
+    // Safari on macOS reports trackpad pinches as gesture events instead of ctrl+wheel.
+    type GestureEvt = UIEvent & { scale: number; clientX: number; clientY: number };
+    let lastScale = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      lastScale = 1;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const g = e as GestureEvt;
+      zoomAt(g.clientX, g.clientY, g.scale / lastScale);
+      lastScale = g.scale;
+    };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
+    el.addEventListener("gesturestart", onGestureStart);
+    el.addEventListener("gesturechange", onGestureChange);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+    };
   }, []);
 
   const zoomBy = (f: number) => {
@@ -169,19 +218,17 @@ export function SemanticMap({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
       >
-        <div
-          className="absolute top-0 left-0 origin-top-left"
-          style={{ width: W, height: H, transform: `translate(${tx}px, ${ty}px) scale(${k})` }}
-        >
+        {/* Zoom spreads positions apart; cards keep their size, like pins on a map. */}
+        <div className="absolute inset-0">
           {/* Plot frame */}
           <div
             className="absolute rounded-xl border-2 border-dashed border-primary/25"
-            style={{ left: PAD / 2, top: PAD / 2, width: W - PAD, height: H - PAD }}
+            style={{ left: tx + (PAD / 2) * k, top: ty + (PAD / 2) * k, width: (W - PAD) * k, height: (H - PAD) * k }}
           />
           {points.map(({ note, x, y }) => {
-            const left = PAD + x * (W - 2 * PAD);
-            const top = PAD + (1 - y) * (H - 2 * PAD);
-            const selected = note.id === selectedId;
+            const left = tx + (PAD + x * (W - 2 * PAD)) * k;
+            const top = ty + (PAD + (1 - y) * (H - 2 * PAD)) * k;
+            const selected = note.id === (activeId ?? selectedId);
             return (
               <button
                 key={note.id}

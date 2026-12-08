@@ -1,6 +1,6 @@
 "use client";
 
-import { Pin, Sparkles } from "lucide-react";
+import { Pin, Magnet } from "lucide-react";
 import type { Note } from "@/lib/db";
 import type { Ranked } from "@/lib/semantic/rank";
 import { cn } from "@/lib/utils";
@@ -90,7 +90,7 @@ export function NoteList({
       <div className="px-2.5 pb-4">
         <section className="mt-1">
           <h2 className={heading}>
-            <Sparkles className="size-3 text-primary" />
+            <Magnet className="size-3 text-primary" />
             Closest in meaning
           </h2>
           <ul className="divide-y divide-border/70">

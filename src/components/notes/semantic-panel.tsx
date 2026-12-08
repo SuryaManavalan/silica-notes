@@ -1,7 +1,7 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { Map as MapIcon, Plus, Sparkles, X } from "lucide-react";
+import { Map as MapIcon, Plus, Magnet, X } from "lucide-react";
 import type { EmbedderStatus } from "@/lib/semantic/embedder";
 import { embedder } from "@/lib/semantic/embedder";
 import { cn } from "@/lib/utils";
@@ -40,7 +40,7 @@ export function AxisInput({
           {label}
         </span>
       ) : (
-        <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" />
+        <Magnet className="mt-0.5 size-4 shrink-0 text-primary" />
       )}
       <textarea
         ref={ref}

@@ -25,3 +25,10 @@ each note sits at (similarity to X, similarity to Y), with each axis stretched a
   so stale ones are recomputed automatically (e.g. after editing on another device).
 - Notes use the model's document prompt (`title: … | text: …`); sort axes use its query prompt
   (`task: search result | query: …`).
+
+## Dev sandbox
+
+Open **`/?dev=true`** to work in a sandbox of ~30 sample notes (cybernetic gnosticism, solarpunk, tarot,
+system design, GPU buy lists, todos…) for testing semantic sort and the map. Sample notes are stored per user
+with a `sandbox` flag, so they never mix with real notes: `/` shows only real notes, `/?dev=true` only samples.
+The banner's **Reset** restores the original samples. Samples live in `src/lib/sample-notes.ts`.

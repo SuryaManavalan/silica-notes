@@ -2,6 +2,8 @@ import "server-only";
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
+import { SAMPLE_NOTES } from "./sample-notes";
 
 const DB_PATH = process.env.DATABASE_PATH ?? path.join(process.cwd(), "data", "silicanotes.db");
 
@@ -43,6 +45,8 @@ function migrate(db: Database.Database) {
   if (!cols.has("embedding")) db.exec("ALTER TABLE notes ADD COLUMN embedding BLOB");
   if (!cols.has("embedding_hash")) db.exec("ALTER TABLE notes ADD COLUMN embedding_hash TEXT");
   if (!cols.has("embedding_model")) db.exec("ALTER TABLE notes ADD COLUMN embedding_model TEXT");
+  // Dev sandbox (`/?dev=true`): sample notes kept apart from the user's real notes.
+  if (!cols.has("sandbox")) db.exec("ALTER TABLE notes ADD COLUMN sandbox INTEGER NOT NULL DEFAULT 0");
 }
 
 // Reuse one connection across dev hot reloads.
@@ -77,11 +81,29 @@ export const toNote = (r: NoteRow): Note => ({
   updatedAt: r.updated_at,
 });
 
-export function listNotes(userId: number): Note[] {
+export function listNotes(userId: number, sandbox = false): Note[] {
   const rows = db
     .prepare(
-      "SELECT id, title, body, pinned, created_at, updated_at FROM notes WHERE user_id = ? ORDER BY updated_at DESC",
+      `SELECT id, title, body, pinned, created_at, updated_at FROM notes
+       WHERE user_id = ? AND sandbox = ? ORDER BY updated_at DESC`,
     )
-    .all(userId) as NoteRow[];
+    .all(userId, sandbox ? 1 : 0) as NoteRow[];
   return rows.map(toNote);
+}
+
+/** Fill the user's dev sandbox with sample notes, unless it already has notes (or `reset`). */
+export function seedSandbox(userId: number, { reset = false } = {}) {
+  db.transaction(() => {
+    if (reset) db.prepare("DELETE FROM notes WHERE user_id = ? AND sandbox = 1").run(userId);
+    const has = db.prepare("SELECT 1 FROM notes WHERE user_id = ? AND sandbox = 1 LIMIT 1").get(userId);
+    if (has) return;
+    const now = Date.now();
+    const insert = db.prepare(
+      `INSERT INTO notes (id, user_id, title, body, pinned, created_at, updated_at, sandbox)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+    );
+    for (const [title, body, age, pinned] of SAMPLE_NOTES) {
+      insert.run(crypto.randomUUID(), userId, title, body, pinned ? 1 : 0, now - age - 86_400_000, now - age);
+    }
+  })();
 }

@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   ChevronLeft,
+  FlaskConical,
   LogOut,
   Pin,
   PinOff,
@@ -19,11 +20,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { toast } from "sonner";
 import type { Note } from "@/lib/db";
 import { cn } from "@/lib/utils";
 import { logout } from "@/app/actions/auth";
-import { deleteNote, saveNote } from "@/app/actions/notes";
+import { deleteNote, resetSandbox, saveNote } from "@/app/actions/notes";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -53,6 +55,7 @@ import { projectNotes, rankNotes } from "@/lib/semantic/rank";
 import { NoteList } from "./note-list";
 import { SemanticPanel } from "./semantic-panel";
 import { SemanticMap } from "./semantic-map";
+import { MapNoteDialog } from "./map-note-dialog";
 import { NoteEditor } from "./note-editor";
 import { noteTitle } from "./format";
 
@@ -102,7 +105,16 @@ function IconButton({
   );
 }
 
-export function NotesApp({ username, initialNotes }: { username: string; initialNotes: Note[] }) {
+export function NotesApp({
+  username,
+  initialNotes,
+  sandbox = false,
+}: {
+  username: string;
+  initialNotes: Note[];
+  /** Dev sandbox (`/?dev=true`): sample notes, separate from the user's real notes. */
+  sandbox?: boolean;
+}) {
   const hydrated = useHydrated();
   const [notes, setNotes] = useState(initialNotes);
   const desktop = useIsDesktop();
@@ -143,6 +155,8 @@ export function NotesApp({ username, initialNotes }: { username: string; initial
   const [yText, setYText] = useState("");
   const [showY, setShowY] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
+  /** Note opened in a modal on top of the map. */
+  const [mapNoteId, setMapNoteId] = useState<string | null>(null);
   const setXText = (v: string) => {
     setXTextRaw(v);
     if (v.trim() && !semantic.enabled) semantic.enable(); // first use: start the model
@@ -169,13 +183,13 @@ export function NotesApp({ username, initialNotes }: { username: string; initial
     if (!note) return;
     setSaving(true);
     try {
-      await saveNote(id, { title: note.title, body: note.body, pinned: note.pinned });
+      await saveNote(id, { title: note.title, body: note.body, pinned: note.pinned }, sandbox);
     } catch {
       toast.error("Couldn’t save your note. Check your connection.");
     } finally {
       if (timers.current.size === 0) setSaving(false);
     }
-  }, []);
+  }, [sandbox]);
 
   const scheduleSave = useCallback(
     (id: string) => {
@@ -238,12 +252,12 @@ export function NotesApp({ username, initialNotes }: { username: string; initial
     setJustCreatedId(note.id);
   };
 
+  const editNote = (id: string, patch: { title?: string; body?: string }) => {
+    setNotes((ns) => ns.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: Date.now() } : n)));
+    scheduleSave(id);
+  };
   const handleChange = (patch: { title?: string; body?: string }) => {
-    if (!selectedId) return;
-    setNotes((ns) =>
-      ns.map((n) => (n.id === selectedId ? { ...n, ...patch, updatedAt: Date.now() } : n)),
-    );
-    scheduleSave(selectedId);
+    if (selectedId) editNote(selectedId, patch);
   };
 
   const togglePin = async () => {
@@ -254,7 +268,7 @@ export function NotesApp({ username, initialNotes }: { username: string; initial
     clearTimeout(timers.current.get(selected.id));
     timers.current.delete(selected.id);
     try {
-      await saveNote(selected.id, { title: selected.title, body: selected.body, pinned });
+      await saveNote(selected.id, { title: selected.title, body: selected.body, pinned }, sandbox);
     } catch {
       toast.error("Couldn’t update the note.");
     }
@@ -286,6 +300,26 @@ export function NotesApp({ username, initialNotes }: { username: string; initial
           selected ? "hidden md:flex" : "flex",
         )}
       >
+        {sandbox && (
+          <div className="flex items-center gap-2 bg-primary px-4 py-1.5 pt-[max(env(safe-area-inset-top),0.375rem)] text-xs text-primary-foreground">
+            <FlaskConical className="size-3.5 shrink-0" />
+            <span className="font-medium">Dev sandbox</span>
+            <span className="truncate opacity-80">sample notes</span>
+            <button
+              type="button"
+              className="ml-auto font-medium underline-offset-2 hover:underline"
+              onClick={async () => {
+                await resetSandbox();
+                window.location.reload();
+              }}
+            >
+              Reset
+            </button>
+            <Link href="/" className="font-medium underline-offset-2 hover:underline">
+              Exit
+            </Link>
+          </div>
+        )}
         <header className="flex items-center gap-1 px-4 pt-[max(env(safe-area-inset-top),0.75rem)] pb-1">
           <div className="flex items-center gap-2">
             <Logo className="h-7 text-primary" strokeWidth={2} />
@@ -456,13 +490,26 @@ export function NotesApp({ username, initialNotes }: { username: string; initial
           status={semantic.status}
           indexing={semantic.indexing}
           pending={xAxis.pending || yAxis.pending}
-          onOpen={(id) => {
-            setMapOpen(false);
-            select(id);
-          }}
+          activeId={mapNoteId}
+          onOpen={setMapNoteId}
           onClose={() => setMapOpen(false)}
         />
       )}
+
+      <MapNoteDialog
+        note={mapOpen ? (notes.find((n) => n.id === mapNoteId) ?? null) : null}
+        onChange={(patch) => mapNoteId && editNote(mapNoteId, patch)}
+        onClose={() => {
+          if (mapNoteId) flush(mapNoteId);
+          setMapNoteId(null);
+        }}
+        onOpenInNotes={() => {
+          const id = mapNoteId!;
+          setMapNoteId(null);
+          setMapOpen(false);
+          select(id);
+        }}
+      />
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>
