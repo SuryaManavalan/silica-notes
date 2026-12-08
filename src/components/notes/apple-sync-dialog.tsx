@@ -23,7 +23,9 @@ export const SHORTCUT_ICLOUD_URL = "";
  * it first: that's how Connect hands the key to a published shortcut.
  */
 export function shortcutRunUrl(key?: string) {
-  const back = `${window.location.origin}/?synced=1`;
+  // Also rendered on the server (no window there); the link only matters in the browser.
+  const origin = typeof window === "undefined" ? "https://silicanotes.com" : window.location.origin;
+  const back = `${origin}/?synced=1`;
   const input = key ? `&input=text&text=${encodeURIComponent(key)}` : "";
   return `shortcuts://x-callback-url/run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}${input}&x-success=${encodeURIComponent(back)}`;
 }

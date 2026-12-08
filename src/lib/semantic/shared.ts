@@ -59,3 +59,18 @@ export function base64ToVec(b64: string) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return new Float32Array(bytes.buffer);
 }
+
+/** Inverse of the server's int8 transport encoding, renormalised to unit length. */
+export function dequantize(b64: string, scale: number) {
+  const bin = atob(b64);
+  const v = new Float32Array(bin.length);
+  let norm = 0;
+  for (let i = 0; i < bin.length; i++) {
+    const b = bin.charCodeAt(i);
+    v[i] = (b > 127 ? b - 256 : b) * scale;
+    norm += v[i] * v[i];
+  }
+  norm = Math.sqrt(norm) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= norm;
+  return v;
+}

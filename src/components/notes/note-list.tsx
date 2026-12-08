@@ -1,6 +1,6 @@
 "use client";
 
-import { Apple, Pin, Magnet } from "lucide-react";
+import { Apple, ArrowDownUp, Pin, Magnet } from "lucide-react";
 import type { Note } from "@/lib/db";
 import type { Ranked } from "@/lib/semantic/rank";
 import { cn } from "@/lib/utils";
@@ -70,6 +70,8 @@ export function NoteList({
   selectedId,
   onSelect,
   query,
+  farthest = false,
+  onToggleOrder,
 }: {
   notes: Note[];
   /** When set, show a single list ordered by meaning instead of date groups. */
@@ -77,6 +79,9 @@ export function NoteList({
   selectedId: string | null;
   onSelect: (id: string) => void;
   query: string;
+  /** Ranked list order: farthest in meaning first instead of closest. */
+  farthest?: boolean;
+  onToggleOrder?: () => void;
 }) {
   if (notes.length === 0) {
     return (
@@ -94,7 +99,18 @@ export function NoteList({
         <section className="mt-1">
           <h2 className={heading}>
             <Magnet className="size-3 text-primary" />
-            Closest in meaning
+            {farthest ? "Farthest in meaning" : "Closest in meaning"}
+            {onToggleOrder && (
+              <button
+                type="button"
+                onClick={onToggleOrder}
+                className="ml-auto flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-primary hover:bg-primary/10"
+                aria-label={farthest ? "Show closest first" : "Show farthest first"}
+              >
+                <ArrowDownUp className="size-3" />
+                {farthest ? "Closest first" : "Farthest first"}
+              </button>
+            )}
           </h2>
           <ul className="divide-y divide-border/70">
             {ranked.map(({ note, rel }) => (

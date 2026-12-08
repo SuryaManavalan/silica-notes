@@ -35,9 +35,17 @@ export function SemanticMap({
   activeId,
   onOpen,
   onClose,
+  axesReady,
+  axesError,
+  loadError,
 }: {
   points: Point[];
   total: number;
+  /** Both axis descriptions have been turned into vectors. */
+  axesReady: boolean;
+  axesError: boolean;
+  /** Stored note vectors couldn't be fetched. */
+  loadError: boolean;
   selectedId: string | null;
   xText: string;
   yText: string;
@@ -60,6 +68,8 @@ export function SemanticMap({
   const suppressClick = useRef(false);
   /** Once the user pans or zooms, stop auto-fitting (mobile browsers resize as the URL bar hides). */
   const userMoved = useRef(false);
+  /** Two-finger touch pinch in progress (pointer events). */
+  const pinch = useRef<{ dist: number; mid: { x: number; y: number }; view: View } | null>(null);
 
   const fit = useCallback(() => {
     const el = viewport.current;
@@ -144,6 +154,7 @@ export function SemanticMap({
     };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
+      if (pinch.current) return; // iOS touch pinch: already handled by the pointer events
       const g = e as GestureEvt;
       zoomAt(g.clientX, g.clientY, g.scale / lastScale);
       lastScale = g.scale;
@@ -179,7 +190,6 @@ export function SemanticMap({
    * - two touch points pinch-zoom around their midpoint and pan as the midpoint moves
    */
   const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const pinch = useRef<{ dist: number; mid: { x: number; y: number }; view: View } | null>(null);
 
   const local = (x: number, y: number) => {
     const r = viewport.current!.getBoundingClientRect();
@@ -353,7 +363,17 @@ export function SemanticMap({
         {!ready || points.length === 0 ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <p className="rounded-lg border bg-background/90 px-4 py-2 text-sm text-muted-foreground shadow-sm">
-              {!ready ? "Describe both axes to place your notes." : total ? "Reading your notes…" : "No notes to place yet."}
+              {!ready
+                ? "Describe both axes to place your notes."
+                : axesError
+                  ? "Couldn’t work out what the axes mean. Try editing them."
+                  : loadError
+                    ? "Couldn’t load your notes’ saved meanings. Close the map and retry."
+                    : !axesReady
+                      ? "Working out what your axes mean…"
+                      : total
+                        ? "Reading your notes…"
+                        : "No notes to place yet."}
             </p>
           </div>
         ) : null}

@@ -4,7 +4,18 @@ import { db } from "@/lib/db";
 import { getUser } from "@/lib/auth";
 import { DIM, MODEL_KEY } from "@/lib/semantic/shared";
 
-export type StoredEmbedding = { id: string; hash: string; vector: string /* base64 float32 */ };
+/** Sent as int8 (a quarter of the size of float32; plenty for ranking by cosine similarity). */
+export type StoredEmbedding = { id: string; hash: string; q: string /* base64 int8 */; scale: number };
+
+function quantize(buf: Buffer): { q: string; scale: number } {
+  const f = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+  let max = 0;
+  for (const x of f) max = Math.max(max, Math.abs(x));
+  const scale = max / 127 || 1;
+  const q = new Int8Array(f.length);
+  for (let i = 0; i < f.length; i++) q[i] = Math.round(f[i] / scale);
+  return { q: Buffer.from(q.buffer).toString("base64"), scale };
+}
 
 async function userId() {
   const user = await getUser();
@@ -21,7 +32,7 @@ export async function getEmbeddings(): Promise<StoredEmbedding[]> {
        WHERE user_id = ? AND embedding IS NOT NULL AND embedding_model = ?`,
     )
     .all(uid, MODEL_KEY) as { id: string; hash: string; embedding: Buffer }[];
-  return rows.map((r) => ({ id: r.id, hash: r.hash, vector: r.embedding.toString("base64") }));
+  return rows.map((r) => ({ id: r.id, hash: r.hash, ...quantize(r.embedding) }));
 }
 
 export async function saveEmbedding(id: string, hash: string, model: string, vector: string): Promise<void> {

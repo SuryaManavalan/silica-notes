@@ -130,6 +130,18 @@
   html {
     @apply font-sans;
   }
+  /* App-like on phones: the page itself never scrolls, bounces or zooms; only the list,
+     the editor and dialogs scroll, and their scrolling doesn't spill over to the page. */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation; /* no double-tap zoom */
+  }
+  * {
+    overscroll-behavior: contain;
+  }
 }
 
 @utility blueprint-grid {

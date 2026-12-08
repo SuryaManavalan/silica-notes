@@ -1,12 +1,20 @@
 "use client";
 
 import { useLayoutEffect, useRef } from "react";
-import { Map as MapIcon, Plus, Magnet, X } from "lucide-react";
+import { ChevronDown, Map as MapIcon, Plus, Magnet, X } from "lucide-react";
 import type { EmbedderStatus } from "@/lib/semantic/embedder";
 import { embedder } from "@/lib/semantic/embedder";
 import type { LoadStage } from "@/lib/semantic/protocol";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { DAY_OPTIONS, folderLabel, type Scope } from "./scope";
 
 export function AxisInput({
   value,
@@ -132,6 +140,83 @@ export function SemanticStatus({
   );
 }
 
+/** Narrow semantic sort (and the map, and which notes get read) to recent notes or some folders. */
+export function ScopeControls({
+  scope,
+  setScope,
+  folders,
+  inScope,
+}: {
+  scope: Scope;
+  setScope: (s: Scope) => void;
+  folders: { folder: string; count: number }[];
+  inScope: number;
+}) {
+  const all = folders.map((f) => f.folder);
+  const chosen = scope.folders ?? all;
+  const toggle = (folder: string, on: boolean) => {
+    const next = on ? [...new Set([...chosen, folder])] : chosen.filter((f) => f !== folder);
+    setScope({ ...scope, folders: next.length === all.length ? null : next });
+  };
+  const folderText =
+    scope.folders === null
+      ? "All folders"
+      : scope.folders.length === 1
+        ? folderLabel(scope.folders[0])
+        : `${scope.folders.length} folders`;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 px-1 text-xs text-muted-foreground">
+      <select
+        aria-label="Time range"
+        value={scope.days ?? ""}
+        onChange={(e) => setScope({ ...scope, days: e.target.value ? Number(e.target.value) : null })}
+        className="h-6 rounded-md border bg-background px-1.5 text-xs text-foreground"
+      >
+        {DAY_OPTIONS.map((o) => (
+          <option key={o.label} value={o.days ?? ""}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      {folders.length > 0 && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="xs" variant="outline" className="h-6 max-w-40 font-normal">
+              <span className="truncate">{folderText}</span>
+              <ChevronDown />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-72 w-60 overflow-y-auto">
+            <DropdownMenuCheckboxItem
+              checked={scope.folders === null}
+              onSelect={(e) => e.preventDefault()}
+              onCheckedChange={(on) => setScope({ ...scope, folders: on ? null : [] })}
+            >
+              All folders
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuSeparator />
+            {folders.map(({ folder, count }) => (
+              <DropdownMenuCheckboxItem
+                key={folder}
+                checked={chosen.includes(folder)}
+                onSelect={(e) => e.preventDefault()}
+                onCheckedChange={(on) => toggle(folder, on === true)}
+              >
+                <span className="truncate">{folderLabel(folder)}</span>
+                <span className="ml-auto pl-2 text-xs text-muted-foreground">{count}</span>
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+      <span>
+        {inScope} note{inScope === 1 ? "" : "s"}
+      </span>
+    </div>
+  );
+}
+
 export function SemanticPanel({
   xText,
   setXText,
@@ -142,6 +227,12 @@ export function SemanticPanel({
   status,
   indexing,
   pending,
+  loadError,
+  onRetryLoad,
+  scope,
+  setScope,
+  folders,
+  inScope,
   onOpenMap,
 }: {
   xText: string;
@@ -153,6 +244,12 @@ export function SemanticPanel({
   status: EmbedderStatus;
   indexing: number;
   pending: boolean;
+  loadError: boolean;
+  onRetryLoad: () => void;
+  scope: Scope;
+  setScope: (s: Scope) => void;
+  folders: { folder: string; count: number }[];
+  inScope: number;
   onOpenMap: () => void;
 }) {
   const twoAxes = showY;
@@ -176,8 +273,18 @@ export function SemanticPanel({
           />
         )}
       </div>
-      {(xText.trim() || ["loading", "error", "unsupported"].includes(status.state)) && (
-        <SemanticStatus status={status} indexing={indexing} pending={pending} className="px-1" />
+      {xText.trim() && <ScopeControls scope={scope} setScope={setScope} folders={folders} inScope={inScope} />}
+      {loadError ? (
+        <p className="px-1 text-[11px] text-muted-foreground">
+          Couldn’t load your notes’ saved meanings.{" "}
+          <button className="font-medium text-primary hover:underline" onClick={onRetryLoad}>
+            Retry
+          </button>
+        </p>
+      ) : (
+        (xText.trim() || ["loading", "error", "unsupported"].includes(status.state)) && (
+          <SemanticStatus status={status} indexing={indexing} pending={pending} className="px-1" />
+        )
       )}
       {xText.trim() && (
         <div className="flex items-center gap-1">

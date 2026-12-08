@@ -92,10 +92,14 @@ function importOne(userId: number, n: AppleNoteInput): ImportResult {
     : `t:${crypto.createHash("sha1").update(title).digest("hex")}`;
 
   const existing = db
-    .prepare("SELECT id, title, body FROM notes WHERE user_id = ? AND source = 'apple' AND source_key = ?")
-    .get(userId, key) as { id: string; title: string; body: string } | undefined;
+    .prepare("SELECT id, title, body, folder FROM notes WHERE user_id = ? AND source = 'apple' AND source_key = ?")
+    .get(userId, key) as { id: string; title: string; body: string; folder: string | null } | undefined;
 
   if (existing) {
+    // Folders can change without the text changing (moved notes); that isn't an edit.
+    if ((existing.folder ?? "") !== folder) {
+      db.prepare("UPDATE notes SET folder = ? WHERE id = ?").run(folder || null, existing.id);
+    }
     if (existing.title === title && existing.body === body) return "unchanged";
     db.prepare("UPDATE notes SET title = ?, body = ?, updated_at = ? WHERE id = ?").run(
       title,
@@ -106,9 +110,9 @@ function importOne(userId: number, n: AppleNoteInput): ImportResult {
     return "updated";
   }
   db.prepare(
-    `INSERT INTO notes (id, user_id, title, body, pinned, created_at, updated_at, sandbox, source, source_key)
-     VALUES (?, ?, ?, ?, 0, ?, ?, 0, 'apple', ?)`,
-  ).run(crypto.randomUUID(), userId, title, body, created ?? modified, modified, key);
+    `INSERT INTO notes (id, user_id, title, body, pinned, created_at, updated_at, sandbox, source, source_key, folder)
+     VALUES (?, ?, ?, ?, 0, ?, ?, 0, 'apple', ?, ?)`,
+  ).run(crypto.randomUUID(), userId, title, body, created ?? modified, modified, key, folder || null);
   return "created";
 }
 

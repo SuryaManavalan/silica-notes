@@ -50,6 +50,7 @@ function migrate(db: Database.Database) {
   // Apple Notes import: where a note came from, and its stable key there (the Apple creation time).
   if (!cols.has("source")) db.exec("ALTER TABLE notes ADD COLUMN source TEXT");
   if (!cols.has("source_key")) db.exec("ALTER TABLE notes ADD COLUMN source_key TEXT");
+  if (!cols.has("folder")) db.exec("ALTER TABLE notes ADD COLUMN folder TEXT");
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS notes_source_key ON notes(user_id, source, source_key)
       WHERE source IS NOT NULL;
@@ -76,6 +77,8 @@ export type Note = {
   updatedAt: number;
   /** Where the note was imported from ("apple"), or null for notes written in Silica. */
   source: string | null;
+  /** Folder in the source app (Apple Notes), or null. */
+  folder: string | null;
 };
 
 type NoteRow = {
@@ -86,6 +89,7 @@ type NoteRow = {
   created_at: number;
   updated_at: number;
   source: string | null;
+  folder: string | null;
 };
 
 export const toNote = (r: NoteRow): Note => ({
@@ -96,12 +100,13 @@ export const toNote = (r: NoteRow): Note => ({
   createdAt: r.created_at,
   updatedAt: r.updated_at,
   source: r.source,
+  folder: r.folder,
 });
 
 export function listNotes(userId: number, sandbox = false): Note[] {
   const rows = db
     .prepare(
-      `SELECT id, title, body, pinned, created_at, updated_at, source FROM notes
+      `SELECT id, title, body, pinned, created_at, updated_at, source, folder FROM notes
        WHERE user_id = ? AND sandbox = ? ORDER BY updated_at DESC`,
     )
     .all(userId, sandbox ? 1 : 0) as NoteRow[];

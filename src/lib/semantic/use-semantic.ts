@@ -4,7 +4,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalSt
 import type { Note } from "@/lib/db";
 import { getEmbeddings, saveEmbedding } from "@/app/actions/embeddings";
 import { embedder, useEmbedderStatus } from "./embedder";
-import { MODEL_KEY, base64ToVec, docText, noteHash, queryText, vecToBase64 } from "./shared";
+import { MODEL_KEY, dequantize, docText, noteHash, queryText, vecToBase64 } from "./shared";
 
 const STORAGE_KEY = "silica:semantic";
 const REINDEX_DELAY = 2000;
@@ -28,8 +28,9 @@ type Entry = { hash: string; vec: Float32Array };
 const isBlank = (n: Note) => !n.title.trim() && !n.body.trim();
 
 /**
- * Keeps an embedding for every note: loads stored vectors, then re-embeds any note whose text
- * changed (after a short idle) and saves the result back to the database.
+ * Keeps an embedding for every note in `notes` (the notes in scope): loads stored vectors, then
+ * re-embeds any note whose text changed since it was last embedded (each vector carries a hash of
+ * the text it was made from) and saves the result back to the database.
  */
 export function useSemanticIndex(notes: Note[]) {
   const enabled = useSyncExternalStore(enabledStore.subscribe, enabledStore.get, () => false);
@@ -37,6 +38,9 @@ export function useSemanticIndex(notes: Note[]) {
   const vectors = useRef(new Map<string, Entry>());
   const [version, bump] = useReducer((x: number) => x + 1, 0);
   const [storedLoaded, setStoredLoaded] = useState(false);
+  /** Stored vectors couldn't be fetched. Never re-embed everything because of that. */
+  const [loadError, setLoadError] = useState(false);
+  const [loadAttempt, retryLoad] = useReducer((x: number) => x + 1, 0);
   const [indexing, setIndexing] = useState(0);
 
   const latest = useRef(notes);
@@ -44,18 +48,36 @@ export function useSemanticIndex(notes: Note[]) {
     latest.current = notes;
   }, [notes]);
 
-  // Turn on: start the model and pull stored vectors.
+  // Turn on: start the model and pull stored vectors (with retries: it's a sizeable download).
   useEffect(() => {
     if (!enabled) return;
+    let cancelled = false;
     embedder.load().catch(() => {});
-    getEmbeddings()
-      .then((rows) => {
-        for (const r of rows) vectors.current.set(r.id, { hash: r.hash, vec: base64ToVec(r.vector) });
-        bump();
-      })
-      .catch(() => {})
-      .finally(() => setStoredLoaded(true));
-  }, [enabled]);
+    (async () => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const rows = await getEmbeddings();
+          if (cancelled) return;
+          for (const r of rows) vectors.current.set(r.id, { hash: r.hash, vec: dequantize(r.q, r.scale) });
+          bump();
+          setLoadError(false);
+          setStoredLoaded(true);
+          return;
+        } catch (err) {
+          console.warn(`[semantic] loading stored vectors failed (attempt ${attempt})`, err);
+          if (attempt >= 3) {
+            if (!cancelled) setLoadError(true);
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 1500 * attempt));
+          if (cancelled) return;
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, loadAttempt]);
 
   const running = useRef(false);
   const hasRun = useRef(false);
@@ -99,7 +121,19 @@ export function useSemanticIndex(notes: Note[]) {
     return () => clearTimeout(t);
   }, [ready, notes, reindex]);
 
-  return { enabled, enable: enabledStore.set, status, vectors: vectors.current, version, indexing };
+  return {
+    enabled,
+    enable: enabledStore.set,
+    status,
+    vectors: vectors.current,
+    version,
+    indexing,
+    loadError,
+    retryLoad: () => {
+      setLoadError(false);
+      retryLoad();
+    },
+  };
 }
 
 const queryCache = new Map<string, Float32Array>();
@@ -138,5 +172,6 @@ export function useAxisVector(text: string, active: boolean) {
   return {
     vec: key && result ? result.vec : null,
     pending: !!key && active && result?.key !== key && !error,
+    error: !!key && error,
   };
 }

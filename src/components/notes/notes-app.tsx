@@ -57,6 +57,7 @@ import { useAxisVector, useSemanticIndex } from "@/lib/semantic/use-semantic";
 import { projectNotes, rankNotes } from "@/lib/semantic/rank";
 import { NoteList } from "./note-list";
 import { SemanticPanel } from "./semantic-panel";
+import { ALL_NOTES, folderOptions, scopeFilter, type Scope } from "./scope";
 import { SemanticMap } from "./semantic-map";
 import { MapNoteDialog } from "./map-note-dialog";
 import { NoteEditor } from "./note-editor";
@@ -162,7 +163,15 @@ export function NotesApp({
   }, [notes, query]);
 
   // ── Semantic sort ────────────────────────────────────────────
-  const semantic = useSemanticIndex(notes);
+  /** Which notes semantic sort and the map work on (and which get read): a time window and folders. */
+  const [scope, setScope] = useState<Scope>(ALL_NOTES);
+  const inScope = useMemo(() => scopeFilter(scope), [scope]);
+  const scopedNotes = useMemo(() => notes.filter(inScope), [notes, inScope]);
+  const scopedFiltered = useMemo(() => filtered.filter(inScope), [filtered, inScope]);
+  const folders = useMemo(() => folderOptions(notes), [notes]);
+  /** Single-axis sort order: closest first, or farthest first. */
+  const [farthest, setFarthest] = useState(false);
+  const semantic = useSemanticIndex(scopedNotes);
   const [xText, setXTextRaw] = useState("");
   const [yText, setYText] = useState("");
   const [showY, setShowY] = useState(false);
@@ -178,15 +187,22 @@ export function NotesApp({
   const { vectors, version } = semantic;
 
   const ranked = useMemo(
-    () => (xText.trim() && xAxis.vec ? rankNotes(filtered, vectors, xAxis.vec) : null),
+    () => {
+      if (!xText.trim() || !xAxis.vec) return null;
+      const r = rankNotes(scopedFiltered, vectors, xAxis.vec);
+      if (!farthest) return r;
+      // Farthest first; notes not read yet stay at the end either way.
+      const scored = r.filter((x) => x.score !== null).reverse();
+      return [...scored, ...r.filter((x) => x.score === null)];
+    },
     // `version` changes whenever an embedding is added or updated.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [filtered, xText, xAxis.vec, vectors, version],
+    [scopedFiltered, xText, xAxis.vec, vectors, version, farthest],
   );
   const points = useMemo(
-    () => (mapOpen && xAxis.vec && yAxis.vec ? projectNotes(filtered, vectors, xAxis.vec, yAxis.vec) : []),
+    () => (mapOpen && xAxis.vec && yAxis.vec ? projectNotes(scopedFiltered, vectors, xAxis.vec, yAxis.vec) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mapOpen, filtered, xAxis.vec, yAxis.vec, vectors, version],
+    [mapOpen, scopedFiltered, xAxis.vec, yAxis.vec, vectors, version],
   );
 
   // Coming back to the tab (e.g. from the Apple Notes shortcut, or another device): pick up
@@ -302,6 +318,7 @@ export function NotesApp({
       createdAt: now,
       updatedAt: now,
       source: null,
+      folder: null,
     };
     setNotes((ns) => [note, ...ns]);
     setSelectedId(note.id);
@@ -460,6 +477,12 @@ export function NotesApp({
                 status={semantic.status}
                 indexing={semantic.indexing}
                 pending={xAxis.pending}
+                loadError={semantic.loadError}
+                onRetryLoad={semantic.retryLoad}
+                scope={scope}
+                setScope={setScope}
+                folders={folders}
+                inScope={scopedNotes.length}
                 onOpenMap={() => setMapOpen(true)}
               />
             </div>
@@ -471,6 +494,8 @@ export function NotesApp({
             <NoteList
               notes={filtered}
               ranked={ranked}
+              farthest={farthest}
+              onToggleOrder={() => setFarthest((f) => !f)}
               selectedId={selectedId}
               onSelect={select}
               query={query}
@@ -551,7 +576,10 @@ export function NotesApp({
       {mapOpen && (
         <SemanticMap
           points={points}
-          total={filtered.filter((n) => !isEmpty(n)).length}
+          total={scopedFiltered.filter((n) => !isEmpty(n)).length}
+          axesReady={!!xAxis.vec && !!yAxis.vec}
+          axesError={xAxis.error || yAxis.error}
+          loadError={semantic.loadError}
           selectedId={selectedId}
           xText={xText}
           yText={yText}
