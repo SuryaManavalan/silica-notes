@@ -162,7 +162,7 @@ export function NotesApp({
     if (v.trim() && !semantic.enabled) semantic.enable(); // first use: start the model
   };
   const xAxis = useAxisVector(xText, semantic.enabled);
-  const yAxis = useAxisVector(yText, semantic.enabled && desktop && showY);
+  const yAxis = useAxisVector(yText, semantic.enabled && showY);
   const { vectors, version } = semantic;
 
   const ranked = useMemo(
@@ -389,7 +389,6 @@ export function NotesApp({
                 status={semantic.status}
                 indexing={semantic.indexing}
                 pending={xAxis.pending}
-                desktop={desktop}
                 onOpenMap={() => setMapOpen(true)}
               />
             </div>
@@ -478,7 +477,7 @@ export function NotesApp({
         )}
       </main>
 
-      {mapOpen && desktop && (
+      {mapOpen && (
         <SemanticMap
           points={points}
           total={filtered.filter((n) => !isEmpty(n)).length}

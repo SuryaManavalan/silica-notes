@@ -1,0 +1,9 @@
+# Origin for CloudFront. Only requests carrying CloudFront's secret header are served;
+# anything else (scanners, direct IP hits) gets a 404.
+origin.silicanotes.com {
+  @edge header X-Origin-Secret {$ORIGIN_SECRET}
+  handle @edge {
+    reverse_proxy app:3000
+  }
+  respond "Not found" 404
+}

@@ -10,9 +10,9 @@ import { Logo } from "@/components/logo";
 import { AxisInput, SemanticStatus } from "./semantic-panel";
 import { notePreview, noteTitle } from "./format";
 
-// World coordinates: the plotted area, independent of screen size.
+// World coordinates: the plotted area. Width is fixed; height follows the screen's aspect ratio so the
+// plot fills a landscape laptop and a portrait phone alike.
 const W = 1600;
-const H = 1000;
 const PAD = 110;
 const MIN_K = 0.15;
 // Cards stay a fixed size on screen, so deep zoom is useful for pulling apart tight clusters.
@@ -53,24 +53,33 @@ export function SemanticMap({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>({ tx: 0, ty: 0, k: 0.6 });
+  const [H, setH] = useState(1000);
   const drag = useRef<{ x: number; y: number; tx: number; ty: number; moved: boolean; id: number } | null>(
     null,
   );
   const suppressClick = useRef(false);
+  /** Once the user pans or zooms, stop auto-fitting (mobile browsers resize as the URL bar hides). */
+  const userMoved = useRef(false);
 
   const fit = useCallback(() => {
     const el = viewport.current;
     if (!el) return;
+    userMoved.current = false;
     const { width, height } = el.getBoundingClientRect();
-    const k = clamp(Math.min(width / W, height / H) * 0.96, MIN_K, MAX_K);
-    setView({ k, tx: (width - W * k) / 2, ty: (height - H * k) / 2 });
+    if (!width || !height) return;
+    const h = clamp((W * height) / width, 700, 3600);
+    const k = clamp(Math.min(width / W, height / h) * 0.96, MIN_K, MAX_K);
+    setH(h);
+    setView({ k, tx: (width - W * k) / 2, ty: (height - h * k) / 2 });
   }, []);
 
-  // Fit on open and when the window resizes.
+  // Fit on open and on resize, until the user takes over.
   useEffect(() => {
     const el = viewport.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => fit());
+    const ro = new ResizeObserver(() => {
+      if (!userMoved.current) fit();
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [fit]);
@@ -101,6 +110,7 @@ export function SemanticMap({
       const r = el.getBoundingClientRect();
       const mx = clientX - r.left,
         my = clientY - r.top;
+      userMoved.current = true;
       setView((v) => {
         const k = clamp(v.k * factor, MIN_K, MAX_K);
         return { k, tx: mx - (mx - v.tx) * (k / v.k), ty: my - (my - v.ty) * (k / v.k) };
@@ -119,6 +129,7 @@ export function SemanticMap({
       if (trackpadLike) trackpadUntil = now + 400;
       if (now < trackpadUntil) {
         trackpadUntil = now + 400; // keep the gesture going through its momentum tail
+        userMoved.current = true;
         setView((v) => ({ ...v, tx: v.tx - dx, ty: v.ty - dy }));
       } else {
         zoomAt(e.clientX, e.clientY, Math.exp(-dy * 0.0015));
@@ -151,6 +162,7 @@ export function SemanticMap({
     const el = viewport.current;
     if (!el) return;
     const { width, height } = el.getBoundingClientRect();
+    userMoved.current = true;
     setView((v) => {
       const k = clamp(v.k * f, MIN_K, MAX_K);
       return {
@@ -161,25 +173,83 @@ export function SemanticMap({
     });
   };
 
-  // Drag to pan. Capture only once the pointer actually moves, so clicks on cards still work.
+  /*
+   * Pointer input (mouse, pen, touch):
+   * - one pointer drags to pan; capture starts only once it moves, so taps/clicks on cards still work
+   * - two touch points pinch-zoom around their midpoint and pan as the midpoint moves
+   */
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; mid: { x: number; y: number }; view: View } | null>(null);
+
+  const local = (x: number, y: number) => {
+    const r = viewport.current!.getBoundingClientRect();
+    return { x: x - r.left, y: y - r.top };
+  };
+  const startPinch = () => {
+    const [a, b] = [...pointers.current.values()];
+    pinch.current = {
+      dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      mid: local((a.x + b.x) / 2, (a.y + b.y) / 2),
+      view,
+    };
+    drag.current = null;
+    suppressClick.current = true;
+  };
+
   const onPointerDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    drag.current = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, moved: false, id: e.pointerId };
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      for (const id of pointers.current.keys()) viewport.current?.setPointerCapture(id);
+      startPinch();
+    } else if (pointers.current.size === 1) {
+      suppressClick.current = false;
+      drag.current = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, moved: false, id: e.pointerId };
+    }
   };
   const onPointerMove = (e: React.PointerEvent) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const p = pinch.current;
+    if (p && pointers.current.size >= 2) {
+      const [a, b] = [...pointers.current.values()];
+      const mid = local((a.x + b.x) / 2, (a.y + b.y) / 2);
+      const k = clamp(p.view.k * (Math.hypot(a.x - b.x, a.y - b.y) / p.dist), MIN_K, MAX_K);
+      // Keep the world point that started under the fingers' midpoint under it.
+      const wx = (p.mid.x - p.view.tx) / p.view.k,
+        wy = (p.mid.y - p.view.ty) / p.view.k;
+      userMoved.current = true;
+      setView({ k, tx: mid.x - wx * k, ty: mid.y - wy * k });
+      return;
+    }
+
     const d = drag.current;
     if (!d) return;
     const dx = e.clientX - d.x,
       dy = e.clientY - d.y;
-    if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    if (!d.moved && Math.hypot(dx, dy) < 6) return;
     if (!d.moved) {
       d.moved = true;
+      suppressClick.current = true;
       viewport.current?.setPointerCapture(d.id);
     }
+    userMoved.current = true;
     setView((v) => ({ ...v, tx: d.tx + dx, ty: d.ty + dy }));
   };
-  const onPointerUp = () => {
-    suppressClick.current = !!drag.current?.moved;
+  const onPointerUp = (e: React.PointerEvent) => {
+    pointers.current.delete(e.pointerId);
+    if (pinch.current) {
+      if (pointers.current.size < 2) {
+        pinch.current = null;
+        // One finger still down: keep panning from where it is, without a jump.
+        const [rest] = [...pointers.current.entries()];
+        drag.current = rest
+          ? { x: rest[1].x, y: rest[1].y, tx: view.tx, ty: view.ty, moved: true, id: rest[0] }
+          : null;
+      }
+      return;
+    }
     drag.current = null;
   };
 
@@ -188,12 +258,12 @@ export function SemanticMap({
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background" role="dialog" aria-label="Semantic map">
-      <header className="flex shrink-0 items-start gap-3 border-b bg-sidebar px-4 py-3">
-        <div className="flex items-center gap-2 pt-1.5">
+      <header className="flex shrink-0 items-start gap-2 border-b bg-sidebar px-3 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 sm:gap-3 sm:px-4">
+        <div className="hidden items-center gap-2 pt-1.5 sm:flex">
           <Logo className="h-6 text-primary" strokeWidth={2} />
           <span className="text-lg font-bold tracking-tight">Map</span>
         </div>
-        <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
+        <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-2">
           <div className="rounded-lg bg-muted ring-primary/40 focus-within:ring-2">
             <AxisInput value={xText} onChange={setXText} label="X" placeholder="Horizontal axis…" maxRows={3} />
           </div>
@@ -238,14 +308,14 @@ export function SemanticMap({
                   onOpen(note.id);
                 }}
                 className={cn(
-                  "absolute w-48 -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card px-3 py-2 text-left shadow-sm",
+                  "absolute w-36 -translate-x-1/2 -translate-y-1/2 rounded-xl border bg-card px-2.5 py-1.5 text-left shadow-sm sm:w-48 sm:px-3 sm:py-2",
                   "transition-shadow hover:z-10 hover:shadow-lg hover:ring-2 hover:ring-primary/60",
                   selected && "z-10 ring-2 ring-primary",
                 )}
                 style={{ left, top }}
               >
-                <div className="truncate text-sm font-semibold">{noteTitle(note)}</div>
-                <div className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{notePreview(note)}</div>
+                <div className="truncate text-[13px] font-semibold sm:text-sm">{noteTitle(note)}</div>
+                <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground sm:text-xs">{notePreview(note)}</div>
               </button>
             );
           })}
@@ -254,7 +324,7 @@ export function SemanticMap({
         {/* Axis legends (fixed to the screen) */}
         {ready && (
           <>
-            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+            <div className="pointer-events-none absolute inset-x-0 bottom-[max(env(safe-area-inset-bottom),0.75rem)] flex justify-center">
               <div className="flex max-w-[70%] items-center gap-2 rounded-full border bg-background/90 px-3 py-1 text-xs shadow-sm backdrop-blur">
                 <span className="text-muted-foreground">less</span>
                 <span className="text-primary">⟶</span>
@@ -289,7 +359,7 @@ export function SemanticMap({
         ) : null}
 
         {/* Controls */}
-        <div className="absolute right-3 bottom-3 flex flex-col items-end gap-2">
+        <div className="absolute right-3 bottom-[max(env(safe-area-inset-bottom),0.75rem)] flex flex-col items-end gap-2">
           <div className="flex flex-col overflow-hidden rounded-lg border bg-background/90 shadow-sm backdrop-blur">
             <Button variant="ghost" size="icon" aria-label="Zoom in" onClick={() => zoomBy(1.25)}>
               <Plus />

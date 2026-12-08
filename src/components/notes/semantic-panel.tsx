@@ -133,7 +133,6 @@ export function SemanticPanel({
   status,
   indexing,
   pending,
-  desktop,
   onOpenMap,
 }: {
   xText: string;
@@ -145,10 +144,9 @@ export function SemanticPanel({
   status: EmbedderStatus;
   indexing: number;
   pending: boolean;
-  desktop: boolean;
   onOpenMap: () => void;
 }) {
-  const twoAxes = desktop && showY;
+  const twoAxes = showY;
   return (
     <div className="space-y-2">
       <div className="overflow-hidden rounded-lg bg-muted ring-primary/40 transition-shadow focus-within:ring-2">
@@ -172,7 +170,7 @@ export function SemanticPanel({
       {(xText.trim() || ["loading", "error", "unsupported"].includes(status.state)) && (
         <SemanticStatus status={status} indexing={indexing} pending={pending} className="px-1" />
       )}
-      {desktop && xText.trim() && (
+      {xText.trim() && (
         <div className="flex items-center gap-1">
           {twoAxes ? (
             <>

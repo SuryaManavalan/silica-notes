@@ -1,0 +1,22 @@
+services:
+  edge:
+    image: caddy:2-alpine
+    env_file: .env.edge
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"]
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "2" } }
+  app:
+    image: silica-notes:latest
+    environment: { NODE_OPTIONS: "--max-old-space-size=384" }
+    # Reachable from the box (health checks) and from Caddy. Nothing else.
+    ports: ["127.0.0.1:3000:3000"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m", "/app/.next/cache:size=64m,uid=1000,gid=1000"]
+    volumes: ["silicadata:/data"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: "20m", max-file: "3" } }
+volumes: { silicadata: {}, caddy_data: {}, caddy_config: {} }
