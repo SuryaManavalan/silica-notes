@@ -16,7 +16,7 @@ import {
   type ProgressInfo,
   type Tensor,
 } from "@huggingface/transformers";
-import { MODEL_ID, MODEL_DTYPE, DIM } from "./shared";
+import { MODEL_ID, MODEL_DTYPES, DIM } from "./shared";
 import { WEBGPU_UNAVAILABLE, type LoadStage, type WorkerRequest, type WorkerResponse, type Device } from "./protocol";
 
 env.allowLocalModels = false;
@@ -66,6 +66,8 @@ type Loaded = { tokenizer: PreTrainedTokenizer; model: PreTrainedModel; device: 
 let loaded: Loaded | null = null;
 let tokenizer: PreTrainedTokenizer | null = null;
 
+let dtype: (typeof MODEL_DTYPES)[keyof typeof MODEL_DTYPES] = MODEL_DTYPES.f32;
+
 async function create(device: Device): Promise<Loaded> {
   stage("download");
   tokenizer ??= await AutoTokenizer.from_pretrained(MODEL_ID, { progress_callback: onProgress });
@@ -78,7 +80,7 @@ async function create(device: Device): Promise<Loaded> {
   const model = await AutoModel.from_pretrained(MODEL_ID, {
     config,
     device,
-    dtype: MODEL_DTYPE,
+    dtype,
     progress_callback: onProgress,
   });
   stage("warmup");
@@ -112,16 +114,33 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
 async function load() {
   if (loaded) return loaded;
   stage("gpu");
-  const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } };
+  type Adapter = { features: { has(f: string): boolean } };
+  const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<Adapter | null> } };
   const adapter = nav.gpu ? await timeout(nav.gpu.requestAdapter(), 15_000, "WebGPU").catch(() => null) : null;
   if (!adapter) throw new Error(WEBGPU_UNAVAILABLE);
+  dtype = adapter.features.has("shader-f16") ? MODEL_DTYPES.f16 : MODEL_DTYPES.f32;
   return (loaded = await withRetry(() => create("webgpu")));
 }
 
+/** After a failed run (e.g. the GPU ran out of memory and the device was lost), start fresh once. */
+async function reset() {
+  const m = loaded;
+  loaded = null;
+  await m?.model.dispose().catch(() => {});
+}
+
 async function embed(texts: string[]) {
-  const m = await load();
   const out: Float32Array[] = [];
-  for (const text of texts) out.push(await run(m, text)); // one at a time keeps GPU dispatches small
+  for (const text of texts) {
+    // One at a time keeps GPU dispatches small.
+    try {
+      out.push(await run(await load(), text));
+    } catch (err) {
+      console.warn("[semantic] embedding failed, reloading the model once:", err);
+      await reset();
+      out.push(await run(await load(), text));
+    }
+  }
   return out;
 }
 

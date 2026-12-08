@@ -9,7 +9,15 @@ export type EmbedderStatus =
   | { state: "ready"; device: Device }
   | { state: "error"; message: string }
   /** The browser has no WebGPU, which the model needs. */
-  | { state: "unsupported" };
+  | { state: "unsupported" }
+  /** The last attempt to load the model never finished: the tab was most likely killed for
+   *  using too much memory (iPhone Safari). Not retried until the user asks. */
+  | { state: "crashed" };
+
+/** Set while the model loads, cleared when it's ready or fails cleanly. Still set on the next
+ *  page load means the page died mid-load. */
+const LOADING_KEY = "silica:model-loading";
+const storage = () => (typeof localStorage === "undefined" ? null : localStorage);
 
 /** One worker per tab, shared by every component. Created on first use. */
 class Embedder {
@@ -17,7 +25,7 @@ class Embedder {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: never) => void; reject: (e: Error) => void }>();
   private listeners = new Set<() => void>();
-  status: EmbedderStatus = { state: "idle" };
+  status: EmbedderStatus = storage()?.getItem(LOADING_KEY) ? { state: "crashed" } : { state: "idle" };
   private loading: Promise<void> | null = null;
 
   subscribe = (fn: () => void) => {
@@ -60,9 +68,12 @@ class Embedder {
     }
   };
 
-  /** Downloads (first time) and initialises the model. Safe to call repeatedly. */
-  load(): Promise<void> {
+  /** Downloads (first time) and initialises the model. Safe to call repeatedly. After a crash,
+   *  only an explicit `load(true)` (the user's "Try again") starts it. */
+  load(force = false): Promise<void> {
     if (this.loading) return this.loading;
+    if (this.status.state === "crashed" && !force) return Promise.reject(new Error("Model load crashed before"));
+    storage()?.setItem(LOADING_KEY, String(Date.now()));
     this.worker = new Worker(new URL("./embed.worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = this.onMessage;
     // A worker that fails to start (or crashes) never answers: fail the pending requests.
@@ -73,8 +84,12 @@ class Embedder {
     this.worker.onmessageerror = () => this.failAll("Worker message error");
     this.set({ state: "loading", stage: "start", progress: null, loaded: 0, total: 0, since: Date.now() });
     this.loading = this.send<Device>({ type: "load" }).then(
-      (device) => this.set({ state: "ready", device }),
+      (device) => {
+        storage()?.removeItem(LOADING_KEY);
+        this.set({ state: "ready", device });
+      },
       (err: Error) => {
+        storage()?.removeItem(LOADING_KEY);
         if (err.message === WEBGPU_UNAVAILABLE) this.set({ state: "unsupported" });
         else {
           console.warn("[semantic] model failed to load:", err.message);

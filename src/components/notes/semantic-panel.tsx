@@ -85,24 +85,47 @@ const STAGE_TEXT: Record<LoadStage, string> = {
 
 const mb = (b: number) => `${Math.round(b / 1e6)} MB`;
 
+export type SemanticProblem = { text: string; retry: () => void } | null;
+
 export function SemanticStatus({
   status,
   indexing,
   pending,
+  problem = null,
   className,
 }: {
   status: EmbedderStatus;
   indexing: number;
   pending: boolean;
+  /** Something failed after the model loaded (sorting, or reading notes). */
+  problem?: SemanticProblem;
   className?: string;
 }) {
   let text: React.ReactNode;
   let progress: number | null = null;
-  if (status.state === "loading") {
+  if (status.state === "ready" && problem) {
+    text = (
+      <>
+        {problem.text}{" "}
+        <button className="font-medium text-primary hover:underline" onClick={problem.retry}>
+          Retry
+        </button>
+      </>
+    );
+  } else if (status.state === "loading") {
     if (status.stage === "download" && status.total > 0 && (status.progress ?? 0) < 100) {
       progress = status.progress ?? 0;
       text = `Downloading on-device model · ${Math.round(progress)}% of ${mb(status.total)}`;
     } else text = STAGE_TEXT[status.stage];
+  } else if (status.state === "crashed") {
+    text = (
+      <>
+        The page ran out of memory setting up the model last time.{" "}
+        <button className="font-medium text-primary hover:underline" onClick={() => embedder.load(true).catch(() => {})}>
+          Try again
+        </button>
+      </>
+    );
   } else if (status.state === "unsupported") {
     text = "Semantic sort needs WebGPU. Try a recent Chrome, Edge or Safari.";
   } else if (status.state === "error") {
@@ -129,7 +152,15 @@ export function SemanticStatus({
         {(status.state === "loading" || indexing > 0 || pending) && (
           <span className="size-1.5 animate-pulse rounded-full bg-primary" />
         )}
-        <span className={status.state === "error" ? "break-words" : "truncate"}>{text}</span>
+        <span
+          className={
+            status.state === "error" || status.state === "crashed" || (status.state === "ready" && problem)
+              ? "break-words"
+              : "truncate"
+          }
+        >
+          {text}
+        </span>
       </div>
       {progress !== null && (
         <div className="h-1 overflow-hidden rounded-full bg-primary/15">
@@ -229,6 +260,7 @@ export function SemanticPanel({
   pending,
   loadError,
   onRetryLoad,
+  problem,
   scope,
   setScope,
   folders,
@@ -246,6 +278,7 @@ export function SemanticPanel({
   pending: boolean;
   loadError: boolean;
   onRetryLoad: () => void;
+  problem: SemanticProblem;
   scope: Scope;
   setScope: (s: Scope) => void;
   folders: { folder: string; count: number }[];
@@ -282,8 +315,8 @@ export function SemanticPanel({
           </button>
         </p>
       ) : (
-        (xText.trim() || ["loading", "error", "unsupported"].includes(status.state)) && (
-          <SemanticStatus status={status} indexing={indexing} pending={pending} className="px-1" />
+        (xText.trim() || ["loading", "error", "unsupported", "crashed"].includes(status.state)) && (
+          <SemanticStatus status={status} indexing={indexing} pending={pending} problem={problem} className="px-1" />
         )
       )}
       {xText.trim() && (

@@ -4,10 +4,15 @@
  */
 
 export const MODEL_ID = "onnx-community/embeddinggemma-2-ONNX";
-export const MODEL_DTYPE = "q4";
+/**
+ * 4-bit weights. "q4f16" (half-precision activations) needs far less memory, which matters on
+ * phones; it's used whenever the GPU supports 16-bit floats, else "q4". Both are the same model
+ * and give interchangeable vectors, so they share one MODEL_KEY.
+ */
+export const MODEL_DTYPES = { f16: "q4f16", f32: "q4" } as const;
 export const DIM = 768;
 /** Stored with each embedding; change it to invalidate every stored vector. */
-export const MODEL_KEY = `embeddinggemma-2/${MODEL_DTYPE}/${DIM}`;
+export const MODEL_KEY = `embeddinggemma-2/q4/${DIM}`;
 
 /** Approx. 1.5k tokens: keeps each WebGPU dispatch well under the ~2.7k-token limit. */
 const MAX_CHARS = 6000;

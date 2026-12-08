@@ -7,7 +7,7 @@ import type { Point } from "@/lib/semantic/rank";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/logo";
-import { AxisInput, SemanticStatus } from "./semantic-panel";
+import { AxisInput, SemanticStatus, type SemanticProblem } from "./semantic-panel";
 import { notePreview, noteTitle } from "./format";
 
 // World coordinates: the plotted area. Width is fixed; height follows the screen's aspect ratio so the
@@ -38,6 +38,7 @@ export function SemanticMap({
   axesReady,
   axesError,
   loadError,
+  problem,
 }: {
   points: Point[];
   total: number;
@@ -46,6 +47,7 @@ export function SemanticMap({
   axesError: boolean;
   /** Stored note vectors couldn't be fetched. */
   loadError: boolean;
+  problem: SemanticProblem;
   selectedId: string | null;
   xText: string;
   yText: string;
@@ -393,7 +395,7 @@ export function SemanticMap({
           </div>
         </div>
         <div className="absolute top-3 right-3 rounded-lg border bg-background/90 px-3 py-2 shadow-sm backdrop-blur">
-          <SemanticStatus status={status} indexing={indexing} pending={pending} />
+          <SemanticStatus status={status} indexing={indexing} pending={pending} problem={problem} />
           <p className="mt-1 text-[11px] text-muted-foreground">
             {points.length} of {total} notes placed
           </p>

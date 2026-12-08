@@ -56,7 +56,7 @@ import { Logo } from "@/components/logo";
 import { useAxisVector, useSemanticIndex } from "@/lib/semantic/use-semantic";
 import { projectNotes, rankNotes } from "@/lib/semantic/rank";
 import { NoteList } from "./note-list";
-import { SemanticPanel } from "./semantic-panel";
+import { SemanticPanel, type SemanticProblem } from "./semantic-panel";
 import { ALL_NOTES, folderOptions, scopeFilter, type Scope } from "./scope";
 import { SemanticMap } from "./semantic-map";
 import { MapNoteDialog } from "./map-note-dialog";
@@ -185,6 +185,13 @@ export function NotesApp({
   const xAxis = useAxisVector(xText, semantic.enabled);
   const yAxis = useAxisVector(yText, semantic.enabled && showY);
   const { vectors, version } = semantic;
+  const problemFor = (axes: (typeof xAxis)[]): SemanticProblem => {
+    const bad = axes.find((a) => a.error);
+    if (bad) return { text: `Couldn’t work out that sort (${bad.error}).`, retry: bad.retry };
+    if (semantic.indexError)
+      return { text: `Stopped reading notes (${semantic.indexError}).`, retry: semantic.retryIndex };
+    return null;
+  };
 
   const ranked = useMemo(
     () => {
@@ -479,6 +486,7 @@ export function NotesApp({
                 pending={xAxis.pending}
                 loadError={semantic.loadError}
                 onRetryLoad={semantic.retryLoad}
+                problem={problemFor([xAxis])}
                 scope={scope}
                 setScope={setScope}
                 folders={folders}
@@ -578,8 +586,9 @@ export function NotesApp({
           points={points}
           total={scopedFiltered.filter((n) => !isEmpty(n)).length}
           axesReady={!!xAxis.vec && !!yAxis.vec}
-          axesError={xAxis.error || yAxis.error}
+          axesError={!!(xAxis.error || yAxis.error)}
           loadError={semantic.loadError}
+          problem={problemFor([xAxis, yAxis])}
           selectedId={selectedId}
           xText={xText}
           yText={yText}
