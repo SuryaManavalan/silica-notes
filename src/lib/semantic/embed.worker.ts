@@ -17,17 +17,41 @@ import {
   type Tensor,
 } from "@huggingface/transformers";
 import { MODEL_ID, MODEL_DTYPE, DIM } from "./shared";
-import { WEBGPU_UNAVAILABLE, type WorkerRequest, type WorkerResponse, type Device } from "./protocol";
+import { WEBGPU_UNAVAILABLE, type LoadStage, type WorkerRequest, type WorkerResponse, type Device } from "./protocol";
 
 env.allowLocalModels = false;
 
 const post = (msg: WorkerResponse, transfer: Transferable[] = []) =>
   (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg, transfer);
 
-// Sum byte progress across every file being fetched.
+const stage = (stage: LoadStage) => post({ type: "stage", stage });
+
+/** Fails instead of hanging forever (seen with WebGPU adapters on some browsers). */
+function timeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${what} timed out`)), ms)),
+  ]);
+}
+
+// Sum byte progress across every file being fetched. Once everything is in, the model is
+// being set up on the GPU (inside from_pretrained), so say so.
 const files = new Map<string, { loaded: number; total: number }>();
+let sessionStageSent = false;
 function onProgress(p: ProgressInfo) {
+  if (p.status === "done") {
+    const all = [...files.values()];
+    if (!sessionStageSent && all.length && all.every((f) => f.loaded >= f.total)) {
+      sessionStageSent = true;
+      stage("session");
+    }
+    return;
+  }
   if (p.status !== "progress") return;
+  if (sessionStageSent) {
+    sessionStageSent = false; // another file started after all; still downloading
+    stage("download");
+  }
   files.set(p.file, { loaded: p.loaded, total: p.total });
   let loaded = 0,
     total = 0;
@@ -43,6 +67,7 @@ let loaded: Loaded | null = null;
 let tokenizer: PreTrainedTokenizer | null = null;
 
 async function create(device: Device): Promise<Loaded> {
+  stage("download");
   tokenizer ??= await AutoTokenizer.from_pretrained(MODEL_ID, { progress_callback: onProgress });
   // The model is multimodal. Dropping the vision/audio configs loads only the text model,
   // skipping ~300 MB of image and audio encoders we never use.
@@ -56,6 +81,7 @@ async function create(device: Device): Promise<Loaded> {
     dtype: MODEL_DTYPE,
     progress_callback: onProgress,
   });
+  stage("warmup");
   const result = { tokenizer, model, device };
   await run(result, "title: none | text: warm up"); // compiles GPU kernels; proves the device works
   return result;
@@ -85,8 +111,9 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
 
 async function load() {
   if (loaded) return loaded;
+  stage("gpu");
   const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } };
-  const adapter = nav.gpu ? await nav.gpu.requestAdapter().catch(() => null) : null;
+  const adapter = nav.gpu ? await timeout(nav.gpu.requestAdapter(), 15_000, "WebGPU").catch(() => null) : null;
   if (!adapter) throw new Error(WEBGPU_UNAVAILABLE);
   return (loaded = await withRetry(() => create("webgpu")));
 }

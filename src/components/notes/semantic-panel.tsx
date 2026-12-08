@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef } from "react";
 import { Map as MapIcon, Plus, Magnet, X } from "lucide-react";
 import type { EmbedderStatus } from "@/lib/semantic/embedder";
 import { embedder } from "@/lib/semantic/embedder";
+import type { LoadStage } from "@/lib/semantic/protocol";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
@@ -66,6 +67,14 @@ export function AxisInput({
   );
 }
 
+const STAGE_TEXT: Record<LoadStage, string> = {
+  start: "Starting on-device model…",
+  gpu: "Checking for WebGPU…",
+  download: "Fetching model files…",
+  session: "Setting up the model on your GPU…",
+  warmup: "Warming up the model…",
+};
+
 const mb = (b: number) => `${Math.round(b / 1e6)} MB`;
 
 export function SemanticStatus({
@@ -82,16 +91,16 @@ export function SemanticStatus({
   let text: React.ReactNode;
   let progress: number | null = null;
   if (status.state === "loading") {
-    if (status.total > 0 && (status.progress ?? 0) < 100) {
+    if (status.stage === "download" && status.total > 0 && (status.progress ?? 0) < 100) {
       progress = status.progress ?? 0;
       text = `Downloading on-device model · ${Math.round(progress)}% of ${mb(status.total)}`;
-    } else text = "Preparing on-device model…";
+    } else text = STAGE_TEXT[status.stage];
   } else if (status.state === "unsupported") {
     text = "Semantic sort needs WebGPU. Try a recent Chrome, Edge or Safari.";
   } else if (status.state === "error") {
     text = (
       <>
-        Couldn’t load the model.{" "}
+        Couldn’t load the model ({status.message.slice(0, 160)}).{" "}
         <button className="font-medium text-primary hover:underline" onClick={() => embedder.load().catch(() => {})}>
           Retry
         </button>
@@ -112,7 +121,7 @@ export function SemanticStatus({
         {(status.state === "loading" || indexing > 0 || pending) && (
           <span className="size-1.5 animate-pulse rounded-full bg-primary" />
         )}
-        <span className="truncate">{text}</span>
+        <span className={status.state === "error" ? "break-words" : "truncate"}>{text}</span>
       </div>
       {progress !== null && (
         <div className="h-1 overflow-hidden rounded-full bg-primary/15">

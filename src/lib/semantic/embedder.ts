@@ -1,11 +1,11 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { WEBGPU_UNAVAILABLE, type Device, type WorkerRequest, type WorkerResponse } from "./protocol";
+import { WEBGPU_UNAVAILABLE, type Device, type LoadStage, type WorkerRequest, type WorkerResponse } from "./protocol";
 
 export type EmbedderStatus =
   | { state: "idle" }
-  | { state: "loading"; progress: number | null; loaded: number; total: number }
+  | { state: "loading"; stage: LoadStage; progress: number | null; loaded: number; total: number; since: number }
   | { state: "ready"; device: Device }
   | { state: "error"; message: string }
   /** The browser has no WebGPU, which the model needs. */
@@ -39,9 +39,13 @@ class Embedder {
 
   private onMessage = (e: MessageEvent<WorkerResponse>) => {
     const msg = e.data;
+    if (msg.type === "stage") {
+      if (this.status.state === "loading") this.set({ ...this.status, stage: msg.stage, since: Date.now() });
+      return;
+    }
     if (msg.type === "progress") {
-      if (this.status.state !== "ready")
-        this.set({ state: "loading", progress: msg.progress, loaded: msg.loaded, total: msg.total });
+      if (this.status.state === "loading")
+        this.set({ ...this.status, progress: msg.progress, loaded: msg.loaded, total: msg.total });
       return;
     }
     const p = this.pending.get(msg.id);
@@ -61,7 +65,13 @@ class Embedder {
     if (this.loading) return this.loading;
     this.worker = new Worker(new URL("./embed.worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = this.onMessage;
-    this.set({ state: "loading", progress: null, loaded: 0, total: 0 });
+    // A worker that fails to start (or crashes) never answers: fail the pending requests.
+    this.worker.onerror = (e) => {
+      e.preventDefault?.();
+      this.failAll(`Worker error: ${e.message || "failed to start"}`);
+    };
+    this.worker.onmessageerror = () => this.failAll("Worker message error");
+    this.set({ state: "loading", stage: "start", progress: null, loaded: 0, total: 0, since: Date.now() });
     this.loading = this.send<Device>({ type: "load" }).then(
       (device) => this.set({ state: "ready", device }),
       (err: Error) => {
@@ -77,6 +87,12 @@ class Embedder {
       },
     );
     return this.loading;
+  }
+
+  private failAll(message: string) {
+    const err = new Error(message);
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
   }
 
   async embed(texts: string[]): Promise<Float32Array[]> {
