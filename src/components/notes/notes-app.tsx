@@ -10,10 +10,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  Apple,
   ChevronLeft,
   FlaskConical,
   LogOut,
   Pin,
+  RefreshCw,
   PinOff,
   Search,
   SquarePen,
@@ -26,6 +28,7 @@ import type { Note } from "@/lib/db";
 import { cn } from "@/lib/utils";
 import { logout } from "@/app/actions/auth";
 import { deleteNote, resetSandbox, saveNote } from "@/app/actions/notes";
+import { fetchNotes } from "@/app/actions/sync";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -58,6 +61,7 @@ import { SemanticMap } from "./semantic-map";
 import { MapNoteDialog } from "./map-note-dialog";
 import { NoteEditor } from "./note-editor";
 import { noteTitle } from "./format";
+import { AppleSyncDialog, shortcutRunUrl } from "./apple-sync-dialog";
 
 const SAVE_DELAY = 400;
 const isEmpty = (n: Note) => !n.title.trim() && !n.body.trim();
@@ -109,11 +113,14 @@ export function NotesApp({
   username,
   initialNotes,
   sandbox = false,
+  appleConnected = false,
 }: {
   username: string;
   initialNotes: Note[];
   /** Dev sandbox (`/?dev=true`): sample notes, separate from the user's real notes. */
   sandbox?: boolean;
+  /** The user has an Apple Notes sync key. */
+  appleConnected?: boolean;
 }) {
   const hydrated = useHydrated();
   const [notes, setNotes] = useState(initialNotes);
@@ -126,7 +133,12 @@ export function NotesApp({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [connected, setConnected] = useState(appleConnected);
+
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /** Notes whose save request is in flight. */
+  const inflight = useRef(new Set<string>());
   const latest = useRef(notes);
   useLayoutEffect(() => {
     latest.current = notes;
@@ -177,16 +189,59 @@ export function NotesApp({
     [mapOpen, filtered, xAxis.vec, yAxis.vec, vectors, version],
   );
 
+  // Coming back to the tab (e.g. from the Apple Notes shortcut, or another device): pick up
+  // changes from the server, keeping any local edits that haven't been saved yet.
+  const lastRefresh = useRef(0);
+  useEffect(() => {
+    lastRefresh.current = Date.now();
+    const refresh = async () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastRefresh.current < 5_000) return;
+      lastRefresh.current = Date.now();
+      let fresh: Note[];
+      try {
+        fresh = await fetchNotes(sandbox);
+      } catch {
+        return;
+      }
+      const busy = (id: string) => timers.current.has(id) || inflight.current.has(id);
+      setNotes((local) => {
+        const byId = new Map(local.map((n) => [n.id, n]));
+        const freshIds = new Set(fresh.map((n) => n.id));
+        const merged = fresh.map((n) => (busy(n.id) ? (byId.get(n.id) ?? n) : n));
+        // Client-only notes: just created (blank) or not saved yet.
+        const pending = local.filter((n) => !freshIds.has(n.id) && (busy(n.id) || isEmpty(n)));
+        return [...pending, ...merged];
+      });
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [sandbox]);
+
+  // Back from the "Sync to Silica" shortcut (`/?synced=1`): the page already has the new notes.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("synced") !== "1") return;
+    url.searchParams.delete("synced");
+    window.history.replaceState(null, "", url.pathname + url.search);
+    toast.success("Apple Notes synced");
+  }, []);
+
   const persist = useCallback(async (id: string) => {
     timers.current.delete(id);
     const note = latest.current.find((n) => n.id === id);
     if (!note) return;
     setSaving(true);
+    inflight.current.add(id);
     try {
       await saveNote(id, { title: note.title, body: note.body, pinned: note.pinned }, sandbox);
     } catch {
       toast.error("Couldn’t save your note. Check your connection.");
     } finally {
+      inflight.current.delete(id);
       if (timers.current.size === 0) setSaving(false);
     }
   }, [sandbox]);
@@ -246,6 +301,7 @@ export function NotesApp({
       pinned: false,
       createdAt: now,
       updatedAt: now,
+      source: null,
     };
     setNotes((ns) => [note, ...ns]);
     setSelectedId(note.id);
@@ -340,9 +396,24 @@ export function NotesApp({
                   </span>
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuContent align="end" className="w-52">
                 <DropdownMenuLabel className="truncate">{username}</DropdownMenuLabel>
                 <DropdownMenuSeparator />
+                {!sandbox && connected && (
+                  <DropdownMenuItem asChild>
+                    <a href={shortcutRunUrl()}>
+                      <RefreshCw />
+                      Sync Apple Notes
+                    </a>
+                  </DropdownMenuItem>
+                )}
+                {!sandbox && (
+                  <DropdownMenuItem onSelect={() => setSyncOpen(true)}>
+                    <Apple />
+                    Apple Notes…
+                  </DropdownMenuItem>
+                )}
+                {!sandbox && <DropdownMenuSeparator />}
                 <DropdownMenuItem onSelect={() => void logout()}>
                   <LogOut />
                   Sign out
@@ -509,6 +580,10 @@ export function NotesApp({
           select(id);
         }}
       />
+
+      {!sandbox && (
+        <AppleSyncDialog open={syncOpen} onOpenChange={setSyncOpen} onConnectedChange={setConnected} />
+      )}
 
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <AlertDialogContent>

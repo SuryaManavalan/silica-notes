@@ -1,5 +1,5 @@
 import { requireUser } from "@/lib/auth";
-import { listNotes, seedSandbox } from "@/lib/db";
+import { db, listNotes, seedSandbox } from "@/lib/db";
 import { NotesApp } from "@/components/notes/notes-app";
 
 export default async function Home({ searchParams }: PageProps<"/">) {
@@ -9,5 +9,14 @@ export default async function Home({ searchParams }: PageProps<"/">) {
   const sandbox = dev === "true" || dev === "1";
   if (sandbox) seedSandbox(user.id);
   const notes = listNotes(user.id, sandbox);
-  return <NotesApp key={String(sandbox)} username={user.username} initialNotes={notes} sandbox={sandbox} />;
+  const appleConnected = !!db.prepare("SELECT 1 FROM sync_tokens WHERE user_id = ?").get(user.id);
+  return (
+    <NotesApp
+      key={String(sandbox)}
+      username={user.username}
+      initialNotes={notes}
+      sandbox={sandbox}
+      appleConnected={appleConnected}
+    />
+  );
 }

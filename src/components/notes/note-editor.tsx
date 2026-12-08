@@ -51,6 +51,11 @@ export function NoteEditor({
     >
       <p className="mb-4 text-center text-xs text-muted-foreground select-none">
         {longDate(note.updatedAt)}
+        {note.source === "apple" && (
+          <span title="Synced one-way from Apple Notes: edits made there replace this note">
+            {" · From Apple Notes"}
+          </span>
+        )}
       </p>
       <textarea
         ref={titleRef}

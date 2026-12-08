@@ -47,6 +47,19 @@ function migrate(db: Database.Database) {
   if (!cols.has("embedding_model")) db.exec("ALTER TABLE notes ADD COLUMN embedding_model TEXT");
   // Dev sandbox (`/?dev=true`): sample notes kept apart from the user's real notes.
   if (!cols.has("sandbox")) db.exec("ALTER TABLE notes ADD COLUMN sandbox INTEGER NOT NULL DEFAULT 0");
+  // Apple Notes import: where a note came from, and its stable key there (the Apple creation time).
+  if (!cols.has("source")) db.exec("ALTER TABLE notes ADD COLUMN source TEXT");
+  if (!cols.has("source_key")) db.exec("ALTER TABLE notes ADD COLUMN source_key TEXT");
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS notes_source_key ON notes(user_id, source, source_key)
+      WHERE source IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS sync_tokens (
+      user_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      token_hash   TEXT NOT NULL UNIQUE,
+      created_at   INTEGER NOT NULL,
+      last_used_at INTEGER
+    );
+  `);
 }
 
 // Reuse one connection across dev hot reloads.
@@ -61,6 +74,8 @@ export type Note = {
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Where the note was imported from ("apple"), or null for notes written in Silica. */
+  source: string | null;
 };
 
 type NoteRow = {
@@ -70,6 +85,7 @@ type NoteRow = {
   pinned: number;
   created_at: number;
   updated_at: number;
+  source: string | null;
 };
 
 export const toNote = (r: NoteRow): Note => ({
@@ -79,12 +95,13 @@ export const toNote = (r: NoteRow): Note => ({
   pinned: !!r.pinned,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
+  source: r.source,
 });
 
 export function listNotes(userId: number, sandbox = false): Note[] {
   const rows = db
     .prepare(
-      `SELECT id, title, body, pinned, created_at, updated_at FROM notes
+      `SELECT id, title, body, pinned, created_at, updated_at, source FROM notes
        WHERE user_id = ? AND sandbox = ? ORDER BY updated_at DESC`,
     )
     .all(userId, sandbox ? 1 : 0) as NoteRow[];

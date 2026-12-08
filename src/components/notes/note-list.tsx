@@ -1,6 +1,6 @@
 "use client";
 
-import { Pin, Magnet } from "lucide-react";
+import { Apple, Pin, Magnet } from "lucide-react";
 import type { Note } from "@/lib/db";
 import type { Ranked } from "@/lib/semantic/rank";
 import { cn } from "@/lib/utils";
@@ -38,7 +38,10 @@ function NoteRow({
             selected ? "text-primary-foreground/85" : "text-muted-foreground",
           )}
         >
-          <span className="shrink-0 font-medium">{listDate(note.updatedAt)}</span>
+          <span className="flex shrink-0 items-center gap-1 font-medium">
+            {note.source === "apple" && <Apple className="size-3" aria-label="From Apple Notes" />}
+            {listDate(note.updatedAt)}
+          </span>
           <span className="truncate">{notePreview(note)}</span>
         </div>
         {ranked && (
